@@ -10,7 +10,7 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { z } from 'zod';
 import { pool } from './db.js';
-import { acceptVendorOrder, completeDelivery, createOrder, getOrderForActor, listCustomerOrders, listVendorOrders, transitionOrder } from './orders.js';
+import { acceptVendorOrder, completeDelivery, confirmOperationsRefund, createOrder, expireUnacceptedPaidOrders, getOrderForActor, listCustomerOrders, listVendorOrders, transitionOrder } from './orders.js';
 import { isOrderStatus } from './order-state-machine.js';
 import { login, registerCustomer } from './auth.js';
 import { assignCourier, listCourierJobs, listVendors } from './orders.js';
@@ -32,9 +32,11 @@ const io = new Server(httpServer, {
   },
 });
 const isTestEnvironment = process.env.NODE_ENV === 'test';
-const redis = new Redis(process.env.REDIS_URL!, { maxRetriesPerRequest: null, lazyConnect: isTestEnvironment });
+const isIntegrationTestEnvironment = process.env.RUN_INTEGRATION_TESTS === 'true';
+const useRedisAdapter = !isTestEnvironment || isIntegrationTestEnvironment;
+const redis = new Redis(process.env.REDIS_URL!, { maxRetriesPerRequest: null, lazyConnect: !useRedisAdapter });
 const redisSub = redis.duplicate();
-if (!isTestEnvironment) {
+if (useRedisAdapter) {
   await Promise.all([redis.ping(), redisSub.ping()]);
   io.adapter(createAdapter(redis, redisSub));
 }
@@ -368,11 +370,57 @@ app.post('/api/courier/jobs/:id/accept', authenticate, asyncHandler(async (req: 
   }
 }));
 
+app.post('/api/operations/orders/:id/refund', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'ADMIN') return res.status(403).json({ error: 'Operations account required' });
+  const parsed = z.object({
+    refundReference: z.string().trim().min(1).max(200),
+    reason: z.string().trim().min(3).max(500),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide the completed provider refund reference and reason' });
+  try {
+    const result = await confirmOperationsRefund(
+      String(req.params.id),
+      req.user.id,
+      parsed.data.refundReference,
+      parsed.data.reason,
+    );
+    const event = {
+      id: result.id,
+      status: result.status,
+      paymentStatus: result.paymentStatus,
+      paymentReconciliationRequired: result.paymentReconciliationRequired,
+    };
+    io.to(`order:${result.id}`).emit('order:status', event);
+    io.to(`user:${result.customerId}`).emit('order:status', event);
+    io.to(`user:${result.vendorUserId}`).emit('order:status', event);
+    return res.json(result);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ORDER_NOT_FOUND') return res.status(404).json({ error: 'Order not found' });
+    if (error instanceof Error && error.message === 'REFUND_NOT_REQUIRED') return res.status(409).json({ error: 'Order is not awaiting a refund' });
+    if (error instanceof Error && error.message === 'SUCCESSFUL_PAYMENT_NOT_FOUND') return res.status(409).json({ error: 'Successful payment record not found' });
+    throw error;
+  }
+}));
+
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(JSON.stringify({ event: 'http_request_failed', error: error instanceof Error ? error.name : 'unknown' }));
   if (res.headersSent) return;
   res.status(500).json({ error: 'Internal server error' });
 });
+
+const vendorAcceptanceSweep = !isTestEnvironment ? setInterval(() => {
+  void expireUnacceptedPaidOrders().then((expired) => {
+    for (const order of expired) {
+      const event = { id: order.id, status: 'CANCELLED', paymentReconciliationRequired: true };
+      io.to(`order:${order.id}`).emit('order:status', event);
+      io.to(`user:${order.customerId}`).emit('order:status', event);
+      io.to(`user:${order.vendorUserId}`).emit('order:status', event);
+    }
+  }).catch((error: unknown) => {
+    console.error(JSON.stringify({ event: 'vendor_acceptance_timeout_sweep_failed', error: error instanceof Error ? error.name : 'unknown' }));
+  });
+}, 5_000) : undefined;
+vendorAcceptanceSweep?.unref();
 
 if (!isTestEnvironment) {
   const port = Number(process.env.PORT ?? 4000);
@@ -380,9 +428,14 @@ if (!isTestEnvironment) {
 }
 
 async function shutdown() {
+  if (vendorAcceptanceSweep) clearInterval(vendorAcceptanceSweep);
   httpServer.close();
-  await Promise.all([pool.end(), redis.quit(), redisSub.quit()]);
+  await closeServerDependencies();
   process.exit(0);
+}
+
+export async function closeServerDependencies() {
+  await Promise.all([pool.end(), redis.quit(), redisSub.quit()]);
 }
 
 if (!isTestEnvironment) {
@@ -390,4 +443,4 @@ if (!isTestEnvironment) {
   process.on('SIGINT', () => void shutdown());
 }
 
-export { app, httpServer };
+export { app, httpServer, io };

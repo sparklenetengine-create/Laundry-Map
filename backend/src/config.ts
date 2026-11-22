@@ -23,6 +23,7 @@ function createEnvironmentSchema(production: boolean) {
 
   return z.object({
     JWT_SECRET: z.string().min(32),
+    OTP_ENCRYPTION_KEY: z.string().min(32).refine((value) => Buffer.byteLength(value, 'utf8') >= 32),
     WEB_ORIGIN: originList,
     NEXT_PUBLIC_API_URL: z.string().url().refine((value) => {
       const parsed = new URL(value);

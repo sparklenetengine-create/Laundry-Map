@@ -33,7 +33,8 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
 - Transactional order creation, status history, server-calculated commission, and row-locked state transitions.
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
-- Two-minute vendor acceptance window, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
+- Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
+- Operations-only refund confirmation for paid orders awaiting reconciliation, with a transactional audit record.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
 - Opt-in courier location sharing, network-only API requests, and an offline-resilient PWA shell.
 - Partner account provisioning through an operations CLI; public registration is customer-only.
@@ -82,7 +83,7 @@ The API owns validation, pricing, authorization, order transitions, and payment 
 2. The API validates the request, reads prices from that vendor's catalog, and creates the order and item rows in one database transaction.
 3. The customer chooses Paystack or Flutterwave and is redirected to the selected provider. A browser redirect alone does not mark the order paid.
 4. The provider webhook signature and unique event ID are checked; reference, amount, and NGN currency are verified before payment and order state are updated transactionally.
-5. The vendor receives a real-time paid-order event and has two minutes to accept.
+5. The vendor receives a real-time paid-order event and has two minutes to accept. An API worker expires overdue, unaccepted paid orders and flags them for operations reconciliation.
 6. A courier claims an eligible dispatch. The same courier handles pickup and return; authenticated status and location events are sent to authorized order subscribers.
 7. The courier completes delivery only after validating the customer's six-digit code.
 
@@ -104,7 +105,7 @@ stateDiagram-v2
   CANCELLED --> [*]
 ```
 
-State transitions are checked in application code and performed under `SELECT ... FOR UPDATE`, preventing concurrent requests from advancing the same order twice. Paid-order cancellation is rejected until an operations-managed refund is available. The acceptance deadline starts when payment is confirmed, not when an unpaid order is first created.
+State transitions are checked in application code and performed under `SELECT ... FOR UPDATE`, preventing concurrent requests from advancing the same order twice. Paid-order cancellation is rejected until operations completes a refund. The acceptance deadline starts when payment is confirmed, not when an unpaid order is first created.
 
 ## Technology and Repository Layout
 
@@ -182,7 +183,8 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 
 | Variable | Used by | Description |
 | --- | --- | --- |
-| `JWT_SECRET` | API, Compose | Environment-store secret for signing and OTP encryption; at least 32 characters. Required in every profile and has no production fallback. |
+| `JWT_SECRET` | API, Compose | Environment-store secret for signing JWTs; at least 32 characters. Required in every profile and has no production fallback. |
+| `OTP_ENCRYPTION_KEY` | API, Compose | Independent environment-store key material of at least 32 UTF-8 bytes for AES-GCM delivery-code encryption. Rotating `JWT_SECRET` does not invalidate active delivery codes. |
 | `JWT_EXPIRES_IN` | API | JWT lifetime; defaults to `12h`. |
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
 | `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
@@ -237,6 +239,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `POST /api/payments/initialize` | Customer JWT | Initialize Paystack or Flutterwave checkout with `{ "orderId": "...", "provider": "PAYSTACK" }` or `FLUTTERWAVE` |
 | `POST /api/payments/paystack/webhook` | Paystack signature | Verify and confirm a Paystack payment |
 | `POST /api/payments/flutterwave/webhook` | Flutterwave hash | Verify and confirm a Flutterwave payment |
+| `POST /api/operations/orders/:id/refund` | Admin JWT | Record a provider refund already completed by operations; accepts `refundReference` and `reason`, updates lifecycle state transactionally, and writes an audit event |
 | `GET /api/vendor/orders` | Vendor JWT | List paid vendor orders |
 | `POST /api/vendor/orders/:id/accept` | Vendor JWT | Accept within the response window |
 | `GET /api/courier/jobs` | Courier JWT | List eligible and assigned jobs |
@@ -299,7 +302,9 @@ These are implementation choices, not benchmark claims. Measure query plans, poo
 - Paystack signatures use HMAC-SHA512 and Flutterwave signatures use HMAC-SHA256; both use constant-time comparison against the exact raw body. Legacy shared-hash-only Flutterwave headers are rejected.
 - Webhook event IDs are persisted with payload hashes to make retries idempotent. Confirmations require a matching initialized provider reference, exact amount, and NGN currency. Payment, order, and webhook event updates share a database transaction.
 - Invalid amounts/currencies, unknown references, late payment events, and cancellation races are written to reconciliation logs; they never mark a cancelled order paid.
-- Delivery codes are generated with a cryptographically secure random source. The database stores a bcrypt verification hash and a separately AES-GCM-encrypted copy so the customer can retrieve the code after signing in. The encryption key is derived from `JWT_SECRET`; protect and rotate that key accordingly.
+- Delivery codes are generated with a cryptographically secure random source. The database stores a bcrypt verification hash and a separately AES-GCM-encrypted copy so the customer can retrieve the code after signing in. AES-GCM uses the dedicated `OTP_ENCRYPTION_KEY`, independently of JWT signing keys.
+- Paid orders not accepted within two minutes are cancelled under row locks and marked for payment reconciliation. The worker logs the successful payment reference and emits `order:status` to the order participants.
+- Refund confirmation is restricted to `ADMIN`. An operator must first complete the refund with the provider; the route records the external refund reference, closes the reconciliation requirement, marks the order/payment refunded, and emits the resulting order status. It does not call either provider's refund API.
 - API requests are never cached by the service worker. Navigations use a network-first strategy with the cached root shell as the offline fallback; only the shell and versioned Next.js static assets enter the runtime cache. Courier coordinates require an explicit user action and are available only to authorized order participants.
 
 Never treat the frontend redirect, a client event, or a provider response shown in the browser as proof of payment. Configure provider webhooks to reach the deployed API over HTTPS.
@@ -311,30 +316,37 @@ npm ci
 npm run typecheck
 npm test
 npm run test:coverage
-npm run build
+NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build
 ```
+
+### Integration Test Setup
+
+The database-backed tests cover migration records and PostGIS geography queries, transactional order creation, courier assignment locking, OTP verification after JWT-key rotation, timeout/refund reconciliation, webhook idempotency and mismatch/late-payment logging, authenticated order rooms, and Redis adapter fan-out. They are skipped by default when local services are absent. Run them with PostgreSQL 16 + PostGIS and Redis available:
+
+```sh
+npm run migrate:dev -w @laundry-map/backend
+RUN_INTEGRATION_TESTS=true npm test
+RUN_INTEGRATION_TESTS=true npm run test:coverage
+```
+
+`.github/workflows/ci.yml` runs migrations and those integration tests against PostgreSQL/PostGIS and Redis service containers, then typechecks, measures coverage, and builds with `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`.
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-05` · **Runtime:** Node.js 24.22.1 · **Environment:** local single-process test container. Database-backed migration and provider settlement tests require external PostgreSQL/PostGIS/Redis and provider sandbox credentials and were not run here.
+**Verification timestamp:** `2026-11-22` · **Runtime:** Node.js 24.22.1 · **Environment:** local Codespace without PostgreSQL 16/PostGIS, Redis, or Docker. npm 12.2.3 was bootstrapped under `/tmp` for these checks.
 
-| Area | Metric | Result | Verification |
-| --- | --- | --- | --- |
-| Complete suite | Tests passed | **20 / 20 (100%)** | Passing |
-| Backend unit | Configuration, lifecycle, and payment verification tests | **11 / 11** | Passing; strict runtime/database validation, pre-pickup cancellation rules, and Paystack/Flutterwave signature and payload parsing checks. |
-| Backend API/WebSocket | HTTP and authenticated Socket.IO integration tests | **4 / 4** | Passing; health, validation, and WebSocket ping. These tests do not require a database. |
-| Frontend/PWA | Component and service-worker tests | **5 / 5** | Passing; server-rendered customer home plus install, activation, offline navigation, API-cache bypass, and versioned asset caching. |
-| Instrumented coverage | Lines / branches / functions | **45.76% / 69.54% / 42.66%** | Measured with Node's test coverage. Includes source modules loaded by this suite; it is not full repository coverage. |
-| API latency | `GET /health/live`, 10 sequential local requests | **p50 2.79 ms / p95 53.42 ms** | Current `npm test` run; local only, not a production benchmark. |
-| WebSocket latency | Authenticated Socket.IO ping/ack RTT | **1.99 ms** | Current `npm test` run over a local WebSocket connection. |
-| PWA HTTP latency | `/`, `/manifest.json`, `/sw.js` | **Not remeasured after the Next.js 16 upgrade** | Prior measurements are not carried forward as current performance claims. |
-| Lighthouse performance (simulated) | Performance score | **Not measured** | No browser or Lighthouse runner was available. HTTP timing is not a Lighthouse score. |
-| PostgreSQL/PostGIS/Redis | Database-backed integration | **Not run** | Docker and database services were unavailable; payment persistence and live Redis adapter behavior remain unverified. |
-| Type safety | `npm run typecheck` | **Pass** | Backend and frontend checks completed without errors. |
-| Production build | `NEXT_PUBLIC_API_URL=https://api.laundry-map.example npm run build` | **Pass** | Backend compiled; Next.js 16 production build completed and statically generated `/`. |
-| Dependency audit | `npm audit --omit=dev` | **0 vulnerabilities** | Patched Next.js 16 and Zod 4 dependencies. |
+| Area | Result | Verification |
+| --- | --- | --- |
+| Type safety | **Pass** | `npm run typecheck`; backend and frontend |
+| Unit/API/frontend tests | **22 passed, 1 skipped** | `npm test`; backend 17/17 and frontend 5/5. The skipped case is the opt-in PostgreSQL/PostGIS/Redis integration suite. |
+| Instrumented coverage | **44.53% lines / 69.61% branches / 42.28% functions** | `npm run test:coverage`; 22 passed, 1 service-backed integration test skipped |
+| Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
+| PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
+| Redis adapter integration | **Not run** | Redis service unavailable locally |
+| GitHub Actions | **Configured; pending run** | `.github/workflows/ci.yml` |
+| Lighthouse and production performance | **Not measured** | No browser/Lighthouse run or representative production load test |
 
-Run the score-producing checks with `npm test` and `npm run test:coverage`. The test framework is Node's built-in `node:test` with `tsx`; Jest and PyTest are not configured in this repository. API tests cover HTTP contracts and an authenticated WebSocket acknowledgement, while payment tests cover pure signature and event parsing behavior; they do not replace database/payment-provider end-to-end tests. Do not treat localhost latency measurements as service-level objectives.
+The test framework is Node's built-in `node:test` with `tsx`; Jest and PyTest are not configured in this repository. The coverage result excludes the skipped database-backed integration suite. Do not treat localhost latency measurements as service-level objectives.
 
 ## Partner Provisioning
 
@@ -363,22 +375,25 @@ The seeded `.example` vendor accounts populate the local directory only; they ar
 Implemented production controls:
 
 - Runtime validation requires a 32-character `JWT_SECRET`, valid `WEB_ORIGIN`, and an HTTPS `NEXT_PUBLIC_API_URL` in production. Production database connections require `DATABASE_SSL=true`; Redis requires authenticated `rediss://`.
-- The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT keys; it has no development credential fallback and does not start local database services.
+- Runtime validation requires separate `OTP_ENCRYPTION_KEY` material (at least 32 UTF-8 bytes); AES-GCM delivery codes no longer depend on `JWT_SECRET`.
+- The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT/OTP-encryption keys; it has no development credential fallback and does not start local database services.
 - `npm run migrate -w @laundry-map/backend` serializes deploys with a PostgreSQL advisory lock, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies each SQL migration transactionally, and rejects edits to already-applied migrations. Existing databases with the original `users` table are baselined at `001_init.sql`; new databases apply it before later migrations.
 - Payment webhook event IDs and payload hashes are stored transactionally. Reconciliation-required payments and cancellation races are recorded for operational follow-up.
+- Unaccepted paid orders are expired by a periodic worker, using row locks and reconciliation logging. The admin-only refund route records confirmation of a refund performed through the payment provider; provider refund execution is not automated.
+- CI provisions PostgreSQL/PostGIS and Redis, runs migrations and database-backed integration tests, and checks type safety, test coverage, and the production build.
 - Socket.IO supports Redis fan-out, a secure affinity cookie for production polling, origin validation, and explicit trusted-proxy configuration.
 - The service worker avoids API and arbitrary page caching and uses the installed app shell for offline navigations.
 
-Before a public launch, deploy against managed PostgreSQL/PostGIS and Redis, validate the migration and rollback process, test both payment providers' signatures/retries in their sandboxes, and verify proxy affinity and forwarded headers. Add database-backed integration tests, refund execution, structured metrics/tracing/alerting, backup restore drills, privacy and retention policies, customer support procedures, and a review of Nigerian legal/regulatory requirements. Complete independent security review and load testing; this repository does not publish an SLA or production benchmark.
+Before a public launch, deploy against managed PostgreSQL/PostGIS and Redis, validate the migration and rollback process, test both payment providers' signatures/retries in their sandboxes, and verify proxy affinity and forwarded headers. Add provider API refund execution, structured metrics/tracing/alerting, backup restore drills, privacy and retention policies, customer support procedures, and a review of Nigerian legal/regulatory requirements. Complete independent security review and load testing; this repository does not publish an SLA or production benchmark.
 
 The Compose `production` profile is an application container deployment template, not a managed-services or secret-store provisioner. Inject required values from the deployment platform's secret store and set the trusted proxy topology explicitly.
 
 ## Current Boundaries
 
 - Paystack and Flutterwave checkout initialization and webhook verification are implemented. Provider sandbox settlement and database-backed delivery/retry behavior still require staging verification.
-- Refund execution is not implemented. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
+- Provider refund execution is not implemented. Operations must refund through the provider dashboard or another approved process before using the admin-only confirmation route. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
 - There is no public vendor/courier registration, admin dashboard, automatic courier dispatch algorithm, geocoding provider, or address autocomplete.
 - The PostGIS image still uses `001_init.sql` and `002_seed.sql` for local empty-volume bootstrap. Production schema evolution uses the tracked SQL migration runner; the runner and migrations need verification against the actual managed database provider.
-- Tests cover pure payment signature/event parsing, the order state machine, HTTP contracts, authenticated WebSocket ping, and PWA shell behavior. Database-backed migration/payment, provider sandbox, browser end-to-end, and multi-instance tests are not included.
+- Tests include database-backed migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out cases; their latest execution is pending CI. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
 
 See [LICENSE](LICENSE) for license terms.

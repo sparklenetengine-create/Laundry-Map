@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: laundry_map
+          POSTGRES_USER: laundry
+          POSTGRES_PASSWORD: laundry
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U laundry -d laundry_map"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      NODE_ENV: test
+      RUN_INTEGRATION_TESTS: 'true'
+      DATABASE_URL: postgres://laundry:laundry@127.0.0.1:5432/laundry_map
+      DATABASE_SSL: 'false'
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: laundry-map-ci-jwt-secret-over-32-characters
+      OTP_ENCRYPTION_KEY: laundry-map-ci-otp-encryption-key-over-32-bytes
+      WEB_ORIGIN: http://localhost:3000
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run database migrations
+        run: npm run migrate:dev -w @laundry-map/backend
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Measure test coverage
+        run: npm run test:coverage
+
+      - name: Build production workspaces
+        env:
+          NEXT_PUBLIC_API_URL: https://api.laundrymap.ng
+        run: npm run build

@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { pool } from './db.js';
+import { config } from './config.js';
 import { canTransitionOrder, type OrderStatus } from './order-state-machine.js';
 
 export interface OrderItemInput {
@@ -22,9 +23,7 @@ export interface CreateOrderInput {
 }
 
 function deliveryOtpKey() {
-  const secret = process.env.JWT_SECRET;
-  if (!secret || secret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters');
-  return createHash('sha256').update('laundry-map-delivery-otp-v1:').update(secret).digest();
+  return createHash('sha256').update('laundry-map-delivery-otp-v1:').update(config.OTP_ENCRYPTION_KEY).digest();
 }
 
 function encryptDeliveryOtp(otp: string) {
@@ -72,11 +71,15 @@ export async function createOrder(input: CreateOrderInput) {
       'SELECT service, price_kobo FROM vendor_service_prices WHERE vendor_id = $1 AND service = ANY($2::laundry_service[])',
       [input.vendorId, input.items.map((item) => item.service)],
     );
-    const prices = new Map(priceResult.rows.map((row) => [row.service, Number(row.price_kobo)]));
+    const prices = new Map(priceResult.rows.map((row) => [row.service, BigInt(row.price_kobo)]));
     if (input.items.some((item) => !prices.has(item.service))) throw new Error('SERVICE_UNAVAILABLE');
-    const subtotalKobo = input.items.reduce((total, item) => total + item.quantity * prices.get(item.service)!, 0);
-    if (!Number.isSafeInteger(subtotalKobo) || subtotalKobo <= 0) throw new Error('INVALID_ORDER_TOTAL');
-    const commissionKobo = Math.round(subtotalKobo * vendor.rows[0].commission_basis_points / 10_000);
+    const subtotal = input.items.reduce((total, item) => total + BigInt(item.quantity) * prices.get(item.service)!, 0n);
+    const commission = (subtotal * BigInt(vendor.rows[0].commission_basis_points) + 5_000n) / 10_000n;
+    if (subtotal <= 0n || subtotal > BigInt(Number.MAX_SAFE_INTEGER) || commission > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error('INVALID_ORDER_TOTAL');
+    }
+    const subtotalKobo = Number(subtotal);
+    const commissionKobo = Number(commission);
 
     const orderResult = await client.query<{ id: string }>(
       `INSERT INTO orders (
@@ -90,7 +93,7 @@ export async function createOrder(input: CreateOrderInput) {
        ) RETURNING id`,
       [input.customerId, input.vendorId, input.pickupAddress, input.pickupLongitude,
         input.pickupLatitude, input.deliveryAddress, input.deliveryLongitude,
-        input.deliveryLatitude, subtotalKobo, commissionKobo, deliveryOtpHash, deliveryOtpEncrypted],
+        input.deliveryLatitude, subtotal.toString(), commission.toString(), deliveryOtpHash, deliveryOtpEncrypted],
     );
     const orderId = orderResult.rows[0].id;
 
@@ -98,7 +101,7 @@ export async function createOrder(input: CreateOrderInput) {
       await client.query(
         `INSERT INTO order_items (order_id, service, quantity, unit_price_kobo)
          VALUES ($1, $2, $3, $4)`,
-        [orderId, item.service, item.quantity, prices.get(item.service)],
+        [orderId, item.service, item.quantity, prices.get(item.service)!.toString()],
       );
     }
     await client.query(
@@ -257,6 +260,133 @@ export async function acceptVendorOrder(orderId: string, vendorUserId: string) {
     if (order.vendor_response_deadline.getTime() <= Date.now()) throw new Error('ACCEPTANCE_EXPIRED');
     await client.query('UPDATE orders SET vendor_accepted_at = NOW(), updated_at = NOW() WHERE id = $1', [orderId]);
     return { id: order.id, status: order.status };
+  });
+}
+
+export async function expireUnacceptedPaidOrders(limit = 100) {
+  return inTransaction(async (client) => {
+    const expiredOrders = await client.query<{
+      id: string;
+      customer_id: string;
+      vendor_user_id: string;
+    }>(
+      `SELECT o.id, o.customer_id, v.user_id AS vendor_user_id
+       FROM orders o JOIN vendors v ON v.id = o.vendor_id
+       WHERE o.status = 'CREATED' AND o.payment_status = 'PAID'
+         AND o.vendor_accepted_at IS NULL AND o.vendor_response_deadline <= NOW()
+         AND EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'SUCCESS')
+       ORDER BY o.vendor_response_deadline, o.id
+       LIMIT $1 FOR UPDATE OF o SKIP LOCKED`,
+      [limit],
+    );
+    const expired: { id: string; customerId: string; vendorUserId: string }[] = [];
+    for (const order of expiredOrders.rows) {
+      const payment = await client.query<{
+        id: string;
+        provider: string;
+        provider_reference: string;
+      }>(
+        `SELECT id, provider, provider_reference FROM payments
+         WHERE order_id = $1 AND status = 'SUCCESS'
+         ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+        [order.id],
+      );
+      if (!payment.rows[0]) continue;
+      await client.query(
+        `UPDATE orders SET status = 'CANCELLED', cancelled_at = NOW(),
+           payment_reconciliation_required = TRUE, updated_at = NOW()
+         WHERE id = $1`,
+        [order.id],
+      );
+      await client.query(
+        `INSERT INTO order_status_history (order_id, status)
+         VALUES ($1, 'CANCELLED')`,
+        [order.id],
+      );
+      await client.query(
+        `INSERT INTO payment_reconciliation_events
+          (order_id, payment_id, provider, provider_reference, reason, details)
+         VALUES ($1, $2, $3, $4, 'VENDOR_ACCEPTANCE_TIMEOUT', '{}'::JSONB)`,
+        [order.id, payment.rows[0].id, payment.rows[0].provider, payment.rows[0].provider_reference],
+      );
+      expired.push({ id: order.id, customerId: order.customer_id, vendorUserId: order.vendor_user_id });
+    }
+    return expired;
+  });
+}
+
+export async function confirmOperationsRefund(
+  orderId: string,
+  actorId: string,
+  refundReference: string,
+  reason: string,
+) {
+  return inTransaction(async (client) => {
+    const orderResult = await client.query<{
+      status: OrderStatus;
+      payment_status: string;
+      payment_reconciliation_required: boolean;
+      customer_id: string;
+      vendor_user_id: string;
+    }>(
+      `SELECT o.status, o.payment_status, o.payment_reconciliation_required,
+              o.customer_id, v.user_id AS vendor_user_id
+       FROM orders o JOIN vendors v ON v.id = o.vendor_id
+       WHERE o.id = $1 FOR UPDATE OF o`,
+      [orderId],
+    );
+    const order = orderResult.rows[0];
+    if (!order) throw new Error('ORDER_NOT_FOUND');
+    if (order.payment_status !== 'PAID' || !order.payment_reconciliation_required
+      || !['CREATED', 'CANCELLED'].includes(order.status)) {
+      throw new Error('REFUND_NOT_REQUIRED');
+    }
+
+    const payment = await client.query<{
+      id: string;
+      provider: string;
+      provider_reference: string;
+    }>(
+      `SELECT id, provider, provider_reference FROM payments
+       WHERE order_id = $1 AND status = 'SUCCESS'
+       ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
+      [orderId],
+    );
+    if (!payment.rows[0]) throw new Error('SUCCESSFUL_PAYMENT_NOT_FOUND');
+
+    await client.query(
+      `UPDATE payments SET status = 'REFUNDED', updated_at = NOW() WHERE id = $1`,
+      [payment.rows[0].id],
+    );
+    await client.query(
+      `UPDATE orders SET status = 'CANCELLED', payment_status = 'REFUNDED',
+         payment_reconciliation_required = FALSE, cancelled_at = COALESCE(cancelled_at, NOW()),
+         updated_at = NOW()
+       WHERE id = $1`,
+      [orderId],
+    );
+    if (order.status !== 'CANCELLED') {
+      await client.query(
+        `INSERT INTO order_status_history (order_id, status, changed_by)
+         VALUES ($1, 'CANCELLED', $2)`,
+        [orderId, actorId],
+      );
+    }
+    await client.query(
+      `INSERT INTO payment_reconciliation_events
+        (order_id, payment_id, provider, provider_reference, reason, details)
+       VALUES ($1, $2, $3, $4, 'OPERATIONS_REFUND_CONFIRMED', $5::JSONB)`,
+      [orderId, payment.rows[0].id, payment.rows[0].provider, payment.rows[0].provider_reference,
+        JSON.stringify({ actorId, refundReference, reason })],
+    );
+    return {
+      id: orderId,
+      status: 'CANCELLED' as const,
+      paymentStatus: 'REFUNDED' as const,
+      paymentReconciliationRequired: false,
+      customerId: order.customer_id,
+      vendorUserId: order.vendor_user_id,
+    };
   });
 }
 

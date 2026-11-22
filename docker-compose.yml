@@ -11,6 +11,7 @@ services:
       DATABASE_SSL: ${DATABASE_SSL:-false}
       REDIS_URL: ${REDIS_URL:-redis://:laundry-map-local-cache-password@redis:6379}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      OTP_ENCRYPTION_KEY: ${OTP_ENCRYPTION_KEY:?Set OTP_ENCRYPTION_KEY in .env}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
@@ -81,6 +82,7 @@ services:
       DATABASE_SSL: ${DATABASE_SSL:?Set DATABASE_SSL=true for production}
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be an authenticated rediss:// secret}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must come from the deployment secret store}
+      OTP_ENCRYPTION_KEY: ${OTP_ENCRYPTION_KEY:?OTP_ENCRYPTION_KEY must come from the deployment secret store}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
       WEB_ORIGIN: ${WEB_ORIGIN:?Set the public HTTPS WEB_ORIGIN}
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?Set the public HTTPS NEXT_PUBLIC_API_URL}

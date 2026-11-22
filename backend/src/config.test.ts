@@ -3,6 +3,7 @@ import test from 'node:test';
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'laundry-map-config-test-secret-with-more-than-32-characters';
+process.env.OTP_ENCRYPTION_KEY = 'laundry-map-otp-test-key-material-more-than-32-bytes';
 process.env.WEB_ORIGIN = 'http://localhost:3000';
 process.env.NEXT_PUBLIC_API_URL = 'http://localhost:4000';
 
@@ -11,6 +12,7 @@ const { validateRuntimeEnvironment } = await import('./config.js');
 const validProductionEnvironment: NodeJS.ProcessEnv = {
   NODE_ENV: 'production',
   JWT_SECRET: 'production-secret-value-with-at-least-thirty-two-characters',
+  OTP_ENCRYPTION_KEY: 'production-otp-encryption-key-material-with-at-least-32-bytes',
   WEB_ORIGIN: 'https://laundry.example.com',
   NEXT_PUBLIC_API_URL: 'https://api.laundry.example.com',
   TRUST_PROXY: '1',
@@ -21,6 +23,13 @@ test('requires a JWT secret with at least 32 characters', () => {
     ...validProductionEnvironment,
     JWT_SECRET: 'too-short',
   }), /JWT_SECRET/);
+});
+
+test('requires a separate OTP encryption key with at least 32 bytes', () => {
+  assert.throws(() => validateRuntimeEnvironment({
+    ...validProductionEnvironment,
+    OTP_ENCRYPTION_KEY: 'too-short',
+  }), /OTP_ENCRYPTION_KEY/);
 });
 
 test('requires HTTPS origins and a trusted proxy setting in production', () => {

@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 const testSecret = 'laundry-map-api-test-secret-with-more-than-32-characters';
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = testSecret;
+process.env.OTP_ENCRYPTION_KEY = 'laundry-map-api-test-otp-key-material-over-32-bytes';
 process.env.DATABASE_URL = 'postgres://laundry:laundry@127.0.0.1:5432/laundry_map';
 process.env.REDIS_URL = 'redis://127.0.0.1:6379';
 process.env.WEB_ORIGIN = 'http://localhost:3000';
@@ -57,6 +58,22 @@ test('authenticated order creation rejects invalid payloads before database acce
   });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, 'Invalid order');
+});
+
+test('refund confirmation requires an authenticated operations account', async () => {
+  const unauthenticated = await fetch(`${apiUrl}/api/operations/orders/not-a-uuid/refund`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refundReference: 'provider-refund-1', reason: 'Confirmed by operations' }),
+  });
+  assert.equal(unauthenticated.status, 401);
+
+  const customerRequest = await fetch(`${apiUrl}/api/operations/orders/not-a-uuid/refund`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${customerToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refundReference: 'provider-refund-1', reason: 'Confirmed by operations' }),
+  });
+  assert.equal(customerRequest.status, 403);
 });
 
 test('authenticated Socket.IO health ping returns an acknowledgement', async () => {
