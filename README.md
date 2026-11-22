@@ -333,13 +333,13 @@ RUN_INTEGRATION_TESTS=true npm run test:coverage
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-22` · **Runtime:** Node.js 24.22.1 · **Environment:** local Codespace without PostgreSQL 16/PostGIS, Redis, or Docker. npm 12.2.3 was bootstrapped under `/tmp` for these checks.
+**Verification timestamp:** `2026-11-22` · **Runtime:** Node.js 22.22.0 · **Environment:** Alpine Linux local shell without PostgreSQL 16/PostGIS, Redis, or Docker. A musl-compatible Node.js runtime was bootstrapped under `/tmp` for these checks.
 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
 | Unit/API/frontend tests | **22 passed, 1 skipped** | `npm test`; backend 17/17 and frontend 5/5. The skipped case is the opt-in PostgreSQL/PostGIS/Redis integration suite. |
-| Instrumented coverage | **44.53% lines / 69.61% branches / 42.28% functions** | `npm run test:coverage`; 22 passed, 1 service-backed integration test skipped |
+| Instrumented coverage | **48.25% lines / 75.50% branches / 53.82% functions** | `npm run test:coverage`; 22 passed, 1 service-backed integration test skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
 | PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
 | Redis adapter integration | **Not run** | Redis service unavailable locally |
