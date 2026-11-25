@@ -15,4 +15,9 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /Courier/);
   assert.match(markup, /Karu/);
   assert.match(markup, /Mararaba/);
+  assert.match(markup, /Karu Fresh Fold/);
+  assert.match(markup, /Search by name or area/);
+  assert.match(markup, /Filter by service/);
+  assert.match(markup, /ORDER PREVIEW/);
+  assert.match(markup, /href="\/auth"/);
 });

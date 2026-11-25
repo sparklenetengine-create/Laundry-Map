@@ -5,6 +5,7 @@ import { io, type Socket } from 'socket.io-client';
 import { ArrowDownRight, ArrowUpRight, Check, Clock3, LocateFixed, LogIn, LogOut, MapPin, PackageCheck, Shirt, Sparkles, Truck, WashingMachine } from 'lucide-react';
 
 const API = process.env.NEXT_PUBLIC_API_URL!;
+const SOCKET_URL = process.env.NEXT_PUBLIC_SOCKET_URL || API;
 const serviceLabels: Record<string, string> = { WASH_AND_FOLD: 'Wash & fold', DRY_CLEANING: 'Dry cleaning', IRONING: 'Ironing' };
 const statusLabels: Record<string, string> = {
   CREATED: 'Order received', DRIVER_ASSIGNED_FOR_PICKUP: 'Courier heading to you', PICKED_UP: 'Picked up',
@@ -16,9 +17,14 @@ const services = [
   { id: 'DRY_CLEANING', title: 'Dry cleaning', detail: 'Thoughtful care for the pieces you love.', icon: Sparkles },
   { id: 'IRONING', title: 'Ironing', detail: 'Pressed, polished, ready to wear.', icon: Shirt },
 ] as const;
+const demoVendors: Vendor[] = [
+  { id: 'demo-karu-fresh-fold', business_name: 'Karu Fresh Fold', address: 'Karu Site, Karu', distance_meters: 1200, rating: 4.9, eta_hours: '2–4 hrs', demo: true, services: [{ service: 'WASH_AND_FOLD', priceKobo: 250000 }, { service: 'DRY_CLEANING', priceKobo: 450000 }, { service: 'IRONING', priceKobo: 120000 }] },
+  { id: 'demo-maraba-garment-care', business_name: 'Mararaba Garment Care', address: 'New Karu, Mararaba', distance_meters: 2800, rating: 4.8, eta_hours: '3–5 hrs', demo: true, services: [{ service: 'WASH_AND_FOLD', priceKobo: 300000 }, { service: 'DRY_CLEANING', priceKobo: 420000 }, { service: 'IRONING', priceKobo: 100000 }] },
+  { id: 'demo-hillside-laundry', business_name: 'Hillside Laundry Co.', address: 'Ado Road, Mararaba', distance_meters: 4100, rating: 4.7, eta_hours: '4–6 hrs', demo: true, services: [{ service: 'WASH_AND_FOLD', priceKobo: 220000 }, { service: 'DRY_CLEANING', priceKobo: 500000 }, { service: 'IRONING', priceKobo: 130000 }] },
+];
 
 type Persona = 'customer' | 'vendor' | 'courier';
-type Vendor = { id: string; business_name: string; address: string; distance_meters: number; services: { service: string; priceKobo: number }[] };
+type Vendor = { id: string; business_name: string; address: string; distance_meters: number; services: { service: string; priceKobo: number }[]; rating?: number; eta_hours?: string; demo?: boolean };
 type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number; created_at?: string; pickup_address?: string; delivery_address?: string; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
 
@@ -40,8 +46,11 @@ export default function Home() {
   const [persona, setPersona] = useState<Persona>('customer');
   const [token, setToken] = useState('');
   const [user, setUser] = useState<{ full_name: string; role: string } | null>(null);
-  const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [selectedVendor, setSelectedVendor] = useState('');
+  const [vendors, setVendors] = useState<Vendor[]>(demoVendors);
+  const [selectedVendor, setSelectedVendor] = useState(demoVendors[0].id);
+  const [vendorSearch, setVendorSearch] = useState('');
+  const [vendorServiceFilter, setVendorServiceFilter] = useState('');
+  const [demoMode, setDemoMode] = useState(true);
   const [selectedServices, setSelectedServices] = useState<string[]>(['WASH_AND_FOLD']);
   const [paymentProvider, setPaymentProvider] = useState<'PAYSTACK' | 'FLUTTERWAVE'>('PAYSTACK');
   const [address, setAddress] = useState('');
@@ -58,6 +67,11 @@ export default function Home() {
   const [sharingLocation, setSharingLocation] = useState(false);
   const vendor = vendors.find((item) => item.id === selectedVendor);
   const subtotal = useMemo(() => vendor?.services.filter((item) => selectedServices.includes(item.service)).reduce((sum, item) => sum + item.priceKobo, 0) ?? 0, [vendor, selectedServices]);
+  const visibleVendors = vendors.filter((item) => {
+    const matchesSearch = `${item.business_name} ${item.address}`.toLowerCase().includes(vendorSearch.trim().toLowerCase());
+    const matchesService = !vendorServiceFilter || item.services.some((service) => service.service === vendorServiceFilter);
+    return matchesSearch && matchesService;
+  });
 
   useEffect(() => {
     const savedToken = localStorage.getItem('laundryMapToken');
@@ -75,15 +89,24 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    fetch(`${API}/api/vendors?latitude=8.9912&longitude=7.6031`).then((response) => response.json()).then((data: Vendor[]) => {
+    fetch(`${API}/api/vendors?latitude=8.9912&longitude=7.6031`).then((response) => {
+      if (!response.ok) throw new Error('Nearby partner request failed');
+      return response.json();
+    }).then((data: Vendor[]) => {
+      if (!data.length) return;
       setVendors(data);
-      setSelectedVendor(data[0]?.id ?? '');
-    }).catch(() => setNotice('Could not connect to nearby laundry partners.'));
+      setSelectedVendor(data[0].id);
+      setDemoMode(false);
+    }).catch(() => {
+      setVendors(demoVendors);
+      setSelectedVendor(demoVendors[0].id);
+      setDemoMode(true);
+    });
   }, []);
 
   useEffect(() => {
     if (!token || !user) return;
-    const connection = io(API, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
+    const connection = io(SOCKET_URL, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
     connection.on('connect_error', () => setNotice('Live connection unavailable. Refresh to reconnect.'));
     connection.on('order:status', (event: { id: string; status?: string; paymentStatus?: string; paymentReconciliationRequired?: boolean }) => {
       setOrders((current) => current.map((order) => {
@@ -197,6 +220,7 @@ export default function Home() {
   }
 
   async function placeOrder() {
+    if (vendor?.demo) return setNotice('This is a demo partner. Sign in to browse live partners and place a real order.');
     if (!token || !vendor || !address.trim() || !deliveryAddress.trim() || !selectedServices.length) return setNotice('Choose a service and add both pickup and delivery addresses first.');
     setBusy(true);
     try {
@@ -291,11 +315,11 @@ export default function Home() {
       <header className="topbar">
         <a className="brand" href="#home" aria-label="Laundry Map home"><span className="brand-mark"><WashingMachine size={19} /></span><span>laundry<span className="brand-light">map</span></span></a>
         <div className="location-chip"><MapPin size={15} /><span>Karu · Mararaba</span><span className="live-dot" /></div>
-        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); }}><LogOut size={15} /> Sign out</button> : <div><a className="account-button" href="/admin">Admin</a><a className="account-button" href="#account"><LogIn size={15} /> Account</a></div>}
+        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); }}><LogOut size={15} /> Sign out</button> : <div><a className="account-button" href="/admin">Admin</a><a className="account-button" href="/auth"><LogIn size={15} /> Account</a></div>}
       </header>
 
       <section className="hero" id="home">
-        <div className="hero-copy"><span className="eyebrow"><span className="eyebrow-line" /> LAUNDRY, TAKEN CARE OF</span><h1>Your week,<br /><em>lighter.</em></h1><p>Pickup, expert care, and delivery from the people around your corner.</p><a className="primary-link" href="#services">Book a pickup <ArrowDownRight size={17} /></a></div>
+        <div className="hero-copy"><span className="eyebrow"><span className="eyebrow-line" /> LAUNDRY, TAKEN CARE OF</span><h1>Your week,<br /><em>lighter.</em></h1><p>Pickup, expert care, and delivery from the people around your corner.</p><a className="primary-link" href="/auth">Get started <ArrowDownRight size={17} /></a><a className="demo-link" href="#services">Explore the demo</a></div>
         <div className="hero-art" aria-label="Laundry basket illustration"><div className="sun-disc" /><div className="cloth cloth-one" /><div className="cloth cloth-two" /><div className="cloth cloth-three" /><div className="basket"><span /><span /><span /><span /></div><div className="art-caption"><span>CARE, CLOSE TO HOME</span><span>09°00′N 07°36′E</span></div></div>
       </section>
 
@@ -312,15 +336,17 @@ export default function Home() {
       <div className="workspace">
         <section className="main-column">
           {persona === 'customer' && <>
-            <div className="section-heading" id="services"><div><span className="eyebrow">A GOOD PLACE TO START</span><h2>Choose your care</h2></div><span className="section-index">01 / SERVICES</span></div>
+            <div className="section-heading" id="services"><div><span className="eyebrow">A GOOD PLACE TO START</span><h2>Choose your care</h2></div><span className="section-index">01 / SERVICE TIERS</span></div>
             <div className="service-list">{services.map(({ id, title, detail, icon: Icon }) => {
               const price = vendor?.services.find((entry) => entry.service === id)?.priceKobo;
               const selected = selectedServices.includes(id);
               return <button key={id} className={`service-row ${selected ? 'selected' : ''}`} onClick={() => setSelectedServices((current) => selected ? current.filter((item) => item !== id) : [...current, id])}><span className="service-icon"><Icon size={20} /></span><span className="service-copy"><strong>{title}</strong><small>{detail}</small></span><span className="service-price">{price ? naira(price) : 'Loading'}</span><span className={`check-mark ${selected ? 'checked' : ''}`}>{selected && <Check size={14} />}</span></button>;
             })}</div>
 
-            <div className="section-heading partner-heading"><div><span className="eyebrow">NEAR YOU</span><h2>Local laundry partners</h2></div><span className="section-index">{vendors.length.toString().padStart(2, '0')} IN RANGE</span></div>
-            <div className="partner-list">{vendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-distance">{(item.distance_meters / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendors.length === 0 && <p className="empty-note">Finding laundry partners around Karu and Mararaba…</p>}</div>
+            <div className="section-heading partner-heading"><div><span className="eyebrow">NEAR YOU</span><h2>Local laundry partners</h2></div><span className="section-index">{visibleVendors.length.toString().padStart(2, '0')} IN RANGE</span></div>
+            <div className="partner-filters"><label className="visually-hidden" htmlFor="partner-search">Search laundry partners</label><input id="partner-search" type="search" value={vendorSearch} onChange={(event) => setVendorSearch(event.target.value)} placeholder="Search by name or area" /><label className="visually-hidden" htmlFor="partner-service">Filter by service</label><select id="partner-service" value={vendorServiceFilter} onChange={(event) => setVendorServiceFilter(event.target.value)}><option value="">All services</option>{services.map((service) => <option key={service.id} value={service.id}>{service.title}</option>)}</select></div>
+            {demoMode && <p className="demo-status" role="status">DEMO DIRECTORY · Sample partners, prices and turnaround times</p>}
+            <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating" aria-label={`${item.rating ? `${item.rating} out of 5 stars` : 'Rating unavailable'}; ${item.eta_hours ?? 'Turnaround unavailable'}`}><strong>{item.rating ? `★ ${item.rating.toFixed(1)}` : '—'}</strong><small>{item.eta_hours ?? 'Turnaround varies'}</small></span><span className="partner-distance">{(item.distance_meters / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{visibleVendors.length === 0 && <p className="empty-note">No partners match those filters. Try another search or service.</p>}</div>
 
             <div className="section-heading order-heading"><div><span className="eyebrow">IN GOOD HANDS</span><h2>Your orders</h2></div>{socket?.connected && <span className="connection-state"><span className="live-dot" /> LIVE</span>}</div>
             {orders.length ? <div className="order-list">{orders.map((order) => <article className="order-row" key={order.id}><span className="order-symbol"><PackageCheck size={18} /></span><span className="order-info"><strong>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || 'Laundry order'}</strong><small>#{order.id.slice(0, 8)} · {statusLabels[order.status] ?? order.status}</small>{order.deliveryOtp && order.status !== 'DELIVERED' && <small className="delivery-code">Delivery code: {order.deliveryOtp}</small>}{locations[order.id] && <a className="live-location" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${locations[order.id].latitude},${locations[order.id].longitude}`}><span className="live-dot" /> Courier location · view map</a>}{order.history?.length ? <div className="order-history">{order.history.map((entry, index) => <span className={entry.status === order.status ? 'history-step current' : 'history-step'} key={`${entry.status}-${index}`}><i />{statusLabels[entry.status] ?? entry.status}<small>{new Date(entry.at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small></span>)}</div> : null}</span><span className="status-pill">{order.payment_status === 'PENDING' ? 'Payment pending' : order.status === 'DELIVERED' ? 'Complete' : 'In progress'}</span></article>)}</div> : <p className="empty-note">Your next fresh start will show up here.</p>}
@@ -347,7 +373,7 @@ export default function Home() {
         </section>
 
         <aside className="side-column">
-          {persona === 'customer' ? <div className="booking-panel" id="account"><div className="panel-topline"><span>YOUR PICKUP</span><LocateFixed size={16} /></div><h3>A little less<br />on your list.</h3><label className="field-label" htmlFor="pickup">Pickup address</label><textarea id="pickup" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>Karu / Mararaba, Nasarawa</span><button type="button" className="text-button" onClick={locatePickup}>Use my location</button></div><label className="field-label" htmlFor="delivery">Delivery address</label><textarea id="delivery" value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>Karu / Mararaba, Nasarawa</span><button type="button" className="text-button" onClick={locateDelivery}>Use my location</button></div><div className="summary-line"><span>{selectedServices.length} service{selectedServices.length === 1 ? '' : 's'}</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>{user?.role === 'CUSTOMER' ? <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button> : <a className="solid-button wide" href="#account">Sign in to book <ArrowUpRight size={16} /></a>}<p className="secure-note">Secure checkout by Paystack · Prices in NGN</p></div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
+          {persona === 'customer' ? <div className="booking-panel" id="account"><div className="panel-topline"><span>YOUR PICKUP</span><LocateFixed size={16} /></div><h3>A little less<br />on your list.</h3><label className="field-label" htmlFor="pickup">Pickup address</label><textarea id="pickup" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>Karu / Mararaba, Nasarawa</span><button type="button" className="text-button" onClick={locatePickup}>Use my location</button></div><label className="field-label" htmlFor="delivery">Delivery address</label><textarea id="delivery" value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>Karu / Mararaba, Nasarawa</span><button type="button" className="text-button" onClick={locateDelivery}>Use my location</button></div><div className="demo-order-preview" aria-live="polite"><span className="eyebrow">ORDER PREVIEW</span><strong>{vendor?.business_name ?? 'Choose a nearby partner'}</strong><small>{selectedServices.length ? selectedServices.map((id) => serviceLabels[id]).join(' · ') : 'Select a service tier'}</small><small>Estimated turnaround: {vendor?.eta_hours ?? 'Shown with live partner details'}</small></div><div className="summary-line"><span>{selectedServices.length} service{selectedServices.length === 1 ? '' : 's'}</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>{demoMode || !user ? <a className="solid-button wide" href="/auth">{user ? 'Sign in to book' : 'Create your account'}<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}<p className="secure-note">{demoMode ? 'Demo preview only · No booking or payment will be created.' : 'Secure checkout by Paystack · Prices in NGN'}</p></div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
 
           {!user ? <div className="auth-panel"><div className="auth-heading"><span className="eyebrow">YOUR ACCOUNT</span><h3>{authMode === 'login' ? 'Welcome back.' : 'Let’s get started.'}</h3></div><form onSubmit={submitAuth} className="auth-form">{authMode === 'register' && <label>Full name<input name="name" autoComplete="name" minLength={2} required /></label>}<label>Email address<input name="email" type="email" autoComplete="email" required /></label>{authMode === 'register' && <label>Nigerian mobile<input name="phone" type="tel" placeholder="+2348012345678" pattern="\+234[0-9]{10}" required /></label>}<label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 12 : 1} required /></label><button className="solid-button wide" disabled={busy}>{busy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create customer account'}<ArrowUpRight size={15} /></button></form><button className="text-button" onClick={() => setAuthMode((mode) => mode === 'login' ? 'register' : 'login')}>{authMode === 'login' ? 'New to Laundry Map? Create an account' : 'Already registered? Sign in'}</button>{persona !== 'customer' && <p className="secure-note">Partner accounts are provisioned by Laundry Map operations.</p>}</div> : <div className="signed-in"><span className="signed-check"><Check size={16} /></span><span><small>SIGNED IN AS</small><strong>{user.full_name}</strong></span></div>}
 
