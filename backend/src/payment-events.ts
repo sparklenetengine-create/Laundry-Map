@@ -39,6 +39,16 @@ function amountToKobo(value: unknown) {
   return Number.isSafeInteger(kobo) && kobo > 0 ? kobo : null;
 }
 
+export function nairaToKobo(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const text = String(value).trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  const kobo = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+  if (kobo <= 0n || kobo > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(kobo);
+}
+
 export function parsePaymentEvent(provider: PaymentProvider, rawBody: Buffer): VerifiedPaymentEvent | null {
   let payload: unknown;
   try {

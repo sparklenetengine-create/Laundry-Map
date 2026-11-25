@@ -117,6 +117,7 @@ if (!enabled) {
       '001_init.sql',
       '002_payment_reconciliation.sql',
       '003_operations_refunds.sql',
+      '004_admin_auth_hardening.sql',
     ]);
 
     customerId = await createUser('Customer', 'CUSTOMER');

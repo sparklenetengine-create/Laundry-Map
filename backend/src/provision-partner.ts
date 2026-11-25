@@ -42,8 +42,8 @@ if (!parsed.success) {
     const userId = created.rows[0].id;
     if (data.PARTNER_ROLE === 'VENDOR') {
       const vendor = await client.query<{ id: string }>(
-        `INSERT INTO vendors (user_id, business_name, address, location)
-         VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography)
+        `INSERT INTO vendors (user_id, business_name, address, location, approval_status)
+         VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, 'ACTIVE')
          RETURNING id`,
         [userId, data.BUSINESS_NAME, data.BUSINESS_ADDRESS, data.LONGITUDE, data.LATITUDE],
       );
@@ -61,6 +61,12 @@ if (!parsed.success) {
           [vendorId, service, priceKobo],
         );
       }
+    } else {
+      await client.query(
+        `INSERT INTO couriers (user_id, verification_status, availability_status)
+         VALUES ($1, 'VERIFIED', 'OFFLINE')`,
+        [userId],
+      );
     }
     await client.query('COMMIT');
     console.info(`${data.PARTNER_ROLE} account provisioned: ${data.EMAIL}`);

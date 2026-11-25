@@ -6,7 +6,7 @@ process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = 'postgres://laundry:laundry@127.0.0.1:5432/laundry_map';
 process.env.REDIS_URL = 'redis://127.0.0.1:6379';
 
-const { parsePaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } = await import('./payment-events.js');
+const { nairaToKobo, parsePaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } = await import('./payment-events.js');
 
 const secret = 'a-provider-secret-long-enough-for-a-test';
 
@@ -43,4 +43,10 @@ test('normalizes provider payment failures without treating them as successful c
   assert.equal(failed?.eventType, 'payment.failed');
   assert.equal(failed?.reference, 'lm_failed');
   assert.equal(failed?.amountKobo, 125050);
+});
+
+test('converts NGN naira to integer kobo without floating-point arithmetic', () => {
+  assert.equal(nairaToKobo('1250.50'), 125050);
+  assert.equal(nairaToKobo('2'), 200);
+  assert.equal(nairaToKobo('1.999'), null);
 });

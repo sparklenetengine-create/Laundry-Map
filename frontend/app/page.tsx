@@ -291,7 +291,7 @@ export default function Home() {
       <header className="topbar">
         <a className="brand" href="#home" aria-label="Laundry Map home"><span className="brand-mark"><WashingMachine size={19} /></span><span>laundry<span className="brand-light">map</span></span></a>
         <div className="location-chip"><MapPin size={15} /><span>Karu · Mararaba</span><span className="live-dot" /></div>
-        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); }}><LogOut size={15} /> Sign out</button> : <a className="account-button" href="#account"><LogIn size={15} /> Account</a>}
+        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); }}><LogOut size={15} /> Sign out</button> : <div><a className="account-button" href="/admin">Admin</a><a className="account-button" href="#account"><LogIn size={15} /> Account</a></div>}
       </header>
 
       <section className="hero" id="home">

@@ -36,6 +36,7 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
 - Operations-only refund confirmation for paid orders awaiting reconciliation, with a transactional audit record.
+- Restricted Admin Portal at `/admin`, protected `/api/admin/*` APIs, append-only admin audit records, and role-specific status management.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
 - Opt-in courier location sharing, network-only API requests, and an offline-resilient PWA shell.
 - Partner account provisioning through an operations CLI; public registration is customer-only.
@@ -194,6 +195,8 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
 | `NEXT_PUBLIC_API_URL` | Web and API | Required public API URL; HTTPS is mandatory in production and it is embedded at web build time. |
 | `PAYSTACK_SECRET_KEY` | API | Environment-store secret for Paystack initialization and HMAC-SHA512 webhook verification. |
+| `PAYSTACK_WEBHOOK_SECRET` | API | Optional separate Paystack webhook secret; falls back to `PAYSTACK_SECRET_KEY`. |
+| `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | Web | Safe Paystack public/test key embedded in the frontend when popup checkout is used. |
 | `FLUTTERWAVE_SECRET_KEY` | API | Environment-store secret for Flutterwave checkout initialization. |
 | `FLUTTERWAVE_SECRET_HASH` | API | Environment-store secret used to verify Flutterwave webhook HMAC signatures over the raw body. |
 | `TRUST_PROXY` | API | Trusted proxy hop count or address list; production must set this to match the ingress topology. |
@@ -240,9 +243,17 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET /api/orders/:id` | Participant JWT | Read an order visible to the caller |
 | `PATCH /api/orders/:id/status` | Participant JWT | Request a role-authorized lifecycle transition; customer cancellation is limited to before pickup |
 | `POST /api/payments/initialize` | Customer JWT | Initialize Paystack or Flutterwave checkout with `{ "orderId": "...", "provider": "PAYSTACK" }` or `FLUTTERWAVE` |
+| `GET /api/payments/verify/:reference` | Customer JWT | Server-verify a Paystack charge by reference and reconcile it against the exact order amount and NGN currency |
 | `POST /api/payments/paystack/webhook` | Paystack signature | Verify and confirm a Paystack payment |
 | `POST /api/payments/flutterwave/webhook` | Flutterwave hash | Verify and confirm a Flutterwave payment |
 | `POST /api/operations/orders/:id/refund` | Admin JWT | Record a provider refund already completed by operations; accepts `refundReference` and `reason`, updates lifecycle state transactionally, and writes an audit event |
+| `GET /api/admin/overview` | Admin JWT | Operations metrics for order states, payment volume, vendors, couriers, and refunds |
+| `GET/PATCH /api/admin/users`, `/api/admin/users/:id/status` | Admin JWT | Search accounts and activate or suspend them |
+| `GET/PATCH /api/admin/vendors`, `/api/admin/vendors/:id/status` | Admin JWT | Approve or suspend vendors and manage operating controls |
+| `GET/PATCH /api/admin/couriers`, `/api/admin/couriers/:id/status` | Admin JWT | Verify or suspend couriers and inspect availability |
+| `GET /api/admin/orders`, `/api/admin/refunds` | Admin JWT | Inspect order histories, reconciliation cases, and confirmed refunds |
+| `GET/PUT /api/admin/settings`, `/api/admin/settings/:key` | Admin JWT | Manage platform settings and the Karu-Mararaba corridor |
+| `PUT /api/admin/pricing/:vendorId/:service` | Admin JWT | Update vendor catalog pricing in whole NGN; the API converts and stores integer kobo |
 | `GET /api/vendor/orders` | Vendor JWT | List paid vendor orders |
 | `POST /api/vendor/orders/:id/accept` | Vendor JWT | Accept within the response window |
 | `GET /api/courier/jobs` | Courier JWT | List eligible and assigned jobs |
