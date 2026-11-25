@@ -82,6 +82,20 @@ test('refund confirmation requires an authenticated operations account', async (
   assert.equal(customerRequest.status, 403);
 });
 
+test('ledger balance endpoints enforce persona authorization', async () => {
+  const unauthenticated = await fetch(`${apiUrl}/api/vendor/balance`);
+  assert.equal(unauthenticated.status, 401);
+  const vendorToken = jwt.sign({ role: 'VENDOR' }, testSecret, { subject: '7d9d3e51-0912-45ab-8c6a-c41c9e431172', expiresIn: '5m' });
+  const customerAsVendor = await fetch(`${apiUrl}/api/vendor/balance`, {
+    headers: { Authorization: `Bearer ${customerToken}` },
+  });
+  assert.equal(customerAsVendor.status, 403);
+  const courierAsAdmin = await fetch(`${apiUrl}/api/admin/ledger`, {
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  assert.equal(courierAsAdmin.status, 403);
+});
+
 test('authenticated Socket.IO health ping returns an acknowledgement', async () => {
   socket = createClient(apiUrl, { auth: { token: customerToken }, transports: ['websocket'], reconnection: false });
   await new Promise<void>((resolve, reject) => {

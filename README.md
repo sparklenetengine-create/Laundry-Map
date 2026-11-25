@@ -197,6 +197,8 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `PAYSTACK_SECRET_KEY` | API | Environment-store secret for Paystack initialization and HMAC-SHA512 webhook verification. |
 | `PAYSTACK_WEBHOOK_SECRET` | API | Optional separate Paystack webhook secret; falls back to `PAYSTACK_SECRET_KEY`. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | Web | Safe Paystack public/test key embedded in the frontend when popup checkout is used. |
+| `COURIER_FEE_KOBO` | API | Integer kobo flat courier leg fee included in each order total. Default: `150000` (₦1,500). |
+| `COURIER_DIRECT_SPLIT_ENABLED` | API | Set `true` to allow verified courier Paystack subaccounts and direct split routing. |
 | `FLUTTERWAVE_SECRET_KEY` | API | Environment-store secret for Flutterwave checkout initialization. |
 | `FLUTTERWAVE_SECRET_HASH` | API | Environment-store secret used to verify Flutterwave webhook HMAC signatures over the raw body. |
 | `TRUST_PROXY` | API | Trusted proxy hop count or address list; production must set this to match the ingress topology. |
@@ -319,6 +321,9 @@ These are implementation choices, not benchmark claims. Measure query plans, poo
 - Delivery codes are generated with a cryptographically secure random source. The database stores a bcrypt verification hash and a separately AES-GCM-encrypted copy so the customer can retrieve the code after signing in. AES-GCM uses the dedicated `OTP_ENCRYPTION_KEY`, independently of JWT signing keys.
 - Paid orders not accepted within two minutes are cancelled under row locks and marked for payment reconciliation. The worker logs the successful payment reference and emits `order:status` to the order participants.
 - Refund confirmation is restricted to `ADMIN`. An operator must first complete the refund with the provider; the route records the external refund reference, closes the reconciliation requirement, marks the order/payment refunded, and emits the resulting order status. It does not call either provider's refund API.
+- Paystack subaccounts are configured through `/api/bank/resolve` and `/api/subaccount`. A verified vendor subaccount receives the flat or subaccount split in transaction initialization; unverified vendors fall back to platform-held settlement. Courier direct splits are disabled unless `COURIER_DIRECT_SPLIT_ENABLED=true`.
+- Every order is split with integer kobo: total = subtotal + delivery fee, and subtotal = platform commission + vendor net. The internal split is exposed as `subtotalKobo`, `deliveryFeeKobo`, `platformFeeKobo`, `vendorNetKobo`, and `courierFeeKobo`.
+- `ledger_entries` is append-only and double-entry journaled. Successful settlement creates escrow/platform entries, delivery creates balanced escrow-to-vendor/courier/platform earning entries, gateway fees are reconciled from webhook payloads, and confirmed refunds create refund-liability reversals. No ledger update can be issued outside a database transaction.
 - API requests are never cached by the service worker. Navigations use a network-first strategy with the cached root shell as the offline fallback; only the shell and versioned Next.js static assets enter the runtime cache. Courier coordinates require an explicit user action and are available only to authorized order participants.
 
 Never treat the frontend redirect, a client event, or a provider response shown in the browser as proof of payment. Configure provider webhooks to reach the deployed API over HTTPS.

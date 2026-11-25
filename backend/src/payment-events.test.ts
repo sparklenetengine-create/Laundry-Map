@@ -50,3 +50,12 @@ test('converts NGN naira to integer kobo without floating-point arithmetic', () 
   assert.equal(nairaToKobo('2'), 200);
   assert.equal(nairaToKobo('1.999'), null);
 });
+
+test('parses Paystack gateway fees as integer kobo', () => {
+  const event = parsePaymentEvent('PAYSTACK', Buffer.from(JSON.stringify({
+    event: 'charge.success',
+    data: { id: 99, reference: 'lm_fee', amount: 175000, fees: 2500, currency: 'NGN' },
+  })));
+  assert.equal(event?.gatewayFeeKobo, 2500);
+  assert.equal(event?.amountKobo, 175000);
+});

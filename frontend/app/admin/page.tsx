@@ -27,7 +27,7 @@ export default function AdminPortal() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [notice, setNotice] = useState('');
-  const [tab, setTab] = useState<'overview' | 'users' | 'vendors' | 'couriers' | 'orders' | 'refunds' | 'settings'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'vendors' | 'couriers' | 'orders' | 'refunds' | 'ledger' | 'settings'>('overview');
   const [overview, setOverview] = useState<Overview | null>(null);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
 
@@ -66,6 +66,9 @@ export default function AdminPortal() {
         setOverview(await apiRequest<Overview>('/api/admin/overview', token));
       } else if (nextTab === 'settings') {
         setRows(await apiRequest<Record<string, unknown>[]>('/api/admin/settings', token));
+      } else if (nextTab === 'ledger') {
+        const result = await apiRequest<{ entries: Record<string, unknown>[] }>('/api/admin/ledger?limit=100&offset=0', token);
+        setRows(result.entries);
       } else {
         setRows(await apiRequest<Record<string, unknown>[]>(`/api/admin/${nextTab}`, token));
       }
@@ -112,7 +115,7 @@ export default function AdminPortal() {
       <aside className="admin-sidebar">
         <strong>laundry<span>map</span></strong>
         <nav>
-          {(['overview', 'users', 'vendors', 'couriers', 'orders', 'refunds', 'settings'] as const).map((item) => (
+          {(['overview', 'users', 'vendors', 'couriers', 'orders', 'refunds', 'ledger', 'settings'] as const).map((item) => (
             <button key={item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>
           ))}
         </nav>

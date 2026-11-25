@@ -16,6 +16,7 @@ import { login, registerCourier, registerCustomer, registerVendor } from './auth
 import { assignCourier, listCourierJobs, listVendors } from './orders.js';
 import { config } from './config.js';
 import { parsePaymentEvent, processPaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } from './payment-events.js';
+import { formatKoboAsNaira, insertBalancedLedgerPair } from './marketplace.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -249,7 +250,7 @@ app.get('/api/customer/addresses', authenticate, asyncHandler(async (req: Authen
   const result = await pool.query(
     `SELECT id, label, address, latitude, longitude, is_default, created_at
      FROM customer_addresses WHERE customer_id = $1 ORDER BY is_default DESC, created_at DESC`,
-    [req.user.id],
+    [req.user!.id],
   );
   res.json(result.rows);
 }));
@@ -290,6 +291,97 @@ app.get('/api/vendors', asyncHandler(async (req, res) => {
   res.json(await listVendors(parsed.data.latitude, parsed.data.longitude));
 }));
 
+app.get(['/api/bank/resolve', '/api/payments/bank/resolve'], authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const accountNumber = typeof req.query.account_number === 'string' ? req.query.account_number : '';
+  const bankCode = typeof req.query.bank_code === 'string' ? req.query.bank_code : '';
+  if (!/^\d{10}$/.test(accountNumber) || !/^\d{3,6}$/.test(bankCode)) {
+    return res.status(400).json({ error: 'A valid account number and bank code are required' });
+  }
+  const secret = process.env.PAYSTACK_SECRET_KEY;
+  if (!secret) return res.status(503).json({ error: 'Paystack is not configured' });
+  const response = await fetch(`https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const payload = await response.json() as { status?: boolean; data?: { account_name?: string; account_number?: string } };
+  if (!response.ok || payload.status !== true || !payload.data) {
+    return res.status(502).json({ error: 'Unable to resolve bank account' });
+  }
+  res.json({
+    account_name: payload.data.account_name,
+    account_number_masked: `******${payload.data.account_number?.slice(-4) ?? ''}`,
+  });
+}));
+
+app.post(['/api/subaccount', '/api/vendor/subaccount'], authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!['VENDOR', 'ADMIN'].includes(req.user!.role)) return res.status(403).json({ error: 'Approved vendor or administrator account required' });
+  const parsed = z.object({
+    bankCode: z.string().regex(/^\d{3,6}$/),
+    accountNumber: z.string().regex(/^\d{10}$/),
+    accountName: z.string().trim().min(2).max(160).optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid subaccount details' });
+  const secret = process.env.PAYSTACK_SECRET_KEY;
+  if (!secret) return res.status(503).json({ error: 'Paystack is not configured' });
+
+  let vendorId: string;
+  let businessName: string;
+  if (req.user!.role === 'VENDOR') {
+    const vendor = await pool.query<{ id: string; business_name: string; approval_status: string }>(
+      'SELECT id, business_name, approval_status FROM vendors WHERE user_id = $1',
+      [req.user!.id],
+    );
+    if (!vendor.rows[0] || vendor.rows[0].approval_status !== 'ACTIVE') return res.status(403).json({ error: 'Vendor account is not approved' });
+    vendorId = vendor.rows[0].id;
+    businessName = vendor.rows[0].business_name;
+  } else {
+    const vendorIdSchema = z.object({ vendorId: z.string().uuid() }).safeParse(req.body);
+    if (!vendorIdSchema.success) return res.status(400).json({ error: 'vendorId is required for administrator subaccount setup' });
+    const vendor = await pool.query<{ id: string; business_name: string }>('SELECT id, business_name FROM vendors WHERE id = $1', [vendorIdSchema.data.vendorId]);
+    if (!vendor.rows[0]) return res.status(404).json({ error: 'Vendor not found' });
+    vendorId = vendor.rows[0].id;
+    businessName = vendor.rows[0].business_name;
+  }
+
+  const resolveResponse = await fetch(`https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(parsed.data.accountNumber)}&bank_code=${encodeURIComponent(parsed.data.bankCode)}`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const resolved = await resolveResponse.json() as { status?: boolean; data?: { account_name?: string } };
+  if (!resolveResponse.ok || resolved.status !== true || !resolved.data?.account_name) {
+    return res.status(422).json({ error: 'Could not verify the Nigerian bank account' });
+  }
+  const accountName = parsed.data.accountName?.trim() || resolved.data.account_name;
+  const createResponse = await fetch('https://api.paystack.co/subaccount', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      business_name: businessName,
+      settlement_bank: parsed.data.bankCode,
+      account_number: parsed.data.accountNumber,
+      percentage_charge: 0,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const created = await createResponse.json() as { status?: boolean; data?: { subaccount_code?: string } };
+  if (!createResponse.ok || created.status !== true || !created.data?.subaccount_code) {
+    return res.status(502).json({ error: 'Unable to create Paystack subaccount' });
+  }
+  await pool.query(
+    `UPDATE vendors SET paystack_subaccount_code = $2, bank_code = $3,
+       account_number = $4, account_name = $5, payout_status = 'VERIFIED', updated_at = NOW()
+     WHERE id = $1`,
+    [vendorId, created.data.subaccount_code, parsed.data.bankCode, parsed.data.accountNumber, accountName],
+  );
+  res.status(201).json({
+    paystackSubaccountCode: created.data.subaccount_code,
+    bankCode: parsed.data.bankCode,
+    accountNumberMasked: `******${parsed.data.accountNumber.slice(-4)}`,
+    accountName,
+    payoutStatus: 'VERIFIED',
+  });
+}));
+
 app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'CUSTOMER') return res.status(403).json({ error: 'Customer account required' });
   const parsed = z.object({ orderId: z.string().uuid() }).safeParse(req.body);
@@ -301,11 +393,26 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
   const reference = `lm_${parsed.data.orderId.replaceAll('-', '')}_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   let amountKobo: number;
   let customerEmail: string;
+  let vendorSubaccountCode: string | null = null;
+  let vendorNetKobo = 0;
   const checkout = await pool.connect();
   try {
     await checkout.query('BEGIN');
-    const lockedOrder = await checkout.query<{ status: string; payment_status: string; subtotal_kobo: string }>(
-      'SELECT status, payment_status, subtotal_kobo FROM orders WHERE id = $1 AND customer_id = $2 FOR UPDATE',
+    const lockedOrder = await checkout.query<{
+      status: string;
+      payment_status: string;
+      subtotal_kobo: string;
+      delivery_fee_kobo: string;
+      platform_fee_kobo: string;
+      vendor_net_kobo: string;
+      vendor_id: string;
+      paystack_subaccount_code: string | null;
+    }>(
+      `SELECT o.status, o.payment_status, o.subtotal_kobo, o.delivery_fee_kobo,
+              o.platform_fee_kobo, o.vendor_net_kobo, o.vendor_id,
+              v.paystack_subaccount_code
+       FROM orders o JOIN vendors v ON v.id = o.vendor_id
+       WHERE o.id = $1 AND o.customer_id = $2 FOR UPDATE`,
       [parsed.data.orderId, req.user.id],
     );
     if (!lockedOrder.rows[0]) {
@@ -327,7 +434,13 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
       return res.status(404).json({ error: 'Customer account not found' });
     }
     customerEmail = customer.rows[0].email;
-    amountKobo = Number(lockedOrder.rows[0].subtotal_kobo);
+    const subtotalKobo = BigInt(lockedOrder.rows[0].subtotal_kobo);
+    const deliveryFeeKobo = BigInt(lockedOrder.rows[0].delivery_fee_kobo);
+    const totalKobo = subtotalKobo + deliveryFeeKobo;
+    if (totalKobo > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('INVALID_ORDER_TOTAL');
+    amountKobo = Number(totalKobo);
+    vendorNetKobo = Number(BigInt(lockedOrder.rows[0].vendor_net_kobo));
+    vendorSubaccountCode = lockedOrder.rows[0].paystack_subaccount_code;
     await checkout.query(
       `INSERT INTO payments (order_id, provider, provider_reference, amount_kobo, status)
        VALUES ($1, $2, $3, $4, 'INITIALIZED')`,
@@ -350,9 +463,22 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
         reference,
         currency: 'NGN',
         callback_url: `${allowedOrigins[0]}/?order_id=${parsed.data.orderId}`,
-        metadata: { orderId: parsed.data.orderId, source: 'Laundry-Map' },
+        metadata: {
+          orderId: parsed.data.orderId,
+          source: 'Laundry-Map',
+          vendorNetKobo,
+          totalKobo: amountKobo,
+        },
+        ...(vendorSubaccountCode ? {
+          subaccount: vendorSubaccountCode,
+          split: {
+            type: 'flat',
+            currency: 'NGN',
+            subaccounts: [{ subaccount: vendorSubaccountCode, share: vendorNetKobo }],
+          },
+        } : {}),
       }
-    : { tx_ref: reference, amount: amountKobo / 100, currency: 'NGN', redirect_url: `${allowedOrigins[0]}/?order_id=${parsed.data.orderId}`, customer: { email: customerEmail }, customizations: { title: 'Laundry Map', description: `Laundry order ${parsed.data.orderId}` } };
+    : { tx_ref: reference, amount: formatKoboAsNaira(BigInt(amountKobo)), currency: 'NGN', redirect_url: `${allowedOrigins[0]}/?order_id=${parsed.data.orderId}`, customer: { email: customerEmail }, customizations: { title: 'Laundry Map', description: `Laundry order ${parsed.data.orderId}` } };
   let response: globalThis.Response;
   let result: { status?: boolean | string; data?: { authorization_url?: string; access_code?: string; link?: string } };
   try {
@@ -692,6 +818,56 @@ app.patch('/api/courier/status', authenticate, asyncHandler(async (req: Authenti
   res.json(result.rows[0]);
 }));
 
+app.post('/api/courier/subaccount', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
+  if (process.env.COURIER_DIRECT_SPLIT_ENABLED !== 'true') return res.status(409).json({ error: 'Direct courier split payouts are disabled' });
+  const parsed = z.object({
+    bankCode: z.string().regex(/^\d{3,6}$/),
+    accountNumber: z.string().regex(/^\d{10}$/),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid courier payout details' });
+  const secret = process.env.PAYSTACK_SECRET_KEY;
+  if (!secret) return res.status(503).json({ error: 'Paystack is not configured' });
+  const courier = await pool.query<{ id: string; verification_status: string; user_full_name: string }>(
+    `SELECT c.id, c.verification_status, u.full_name AS user_full_name
+     FROM couriers c JOIN users u ON u.id = c.user_id WHERE c.user_id = $1`,
+    [req.user.id],
+  );
+  if (!courier.rows[0] || courier.rows[0].verification_status !== 'VERIFIED') return res.status(403).json({ error: 'Courier account is not verified' });
+  const resolveResponse = await fetch(`https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(parsed.data.accountNumber)}&bank_code=${encodeURIComponent(parsed.data.bankCode)}`, {
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const resolved = await resolveResponse.json() as { status?: boolean; data?: { account_name?: string } };
+  if (!resolveResponse.ok || resolved.status !== true || !resolved.data?.account_name) return res.status(422).json({ error: 'Could not verify the Nigerian bank account' });
+  const createResponse = await fetch('https://api.paystack.co/subaccount', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      business_name: courier.rows[0].user_full_name,
+      settlement_bank: parsed.data.bankCode,
+      account_number: parsed.data.accountNumber,
+      percentage_charge: 0,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const created = await createResponse.json() as { status?: boolean; data?: { subaccount_code?: string } };
+  if (!createResponse.ok || created.status !== true || !created.data?.subaccount_code) return res.status(502).json({ error: 'Unable to create Paystack courier subaccount' });
+  await pool.query(
+    `UPDATE couriers SET paystack_subaccount_code = $2, bank_code = $3,
+       account_number = $4, account_name = $5, payout_status = 'VERIFIED', updated_at = NOW()
+     WHERE id = $1`,
+    [courier.rows[0].id, created.data.subaccount_code, parsed.data.bankCode, parsed.data.accountNumber, resolved.data.account_name],
+  );
+  res.status(201).json({
+    paystackSubaccountCode: created.data.subaccount_code,
+    bankCode: parsed.data.bankCode,
+    accountNumberMasked: `******${parsed.data.accountNumber.slice(-4)}`,
+    accountName: resolved.data.account_name,
+    payoutStatus: 'VERIFIED',
+  });
+}));
+
 app.patch('/api/vendor/status', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
   const parsed = z.object({
@@ -710,6 +886,138 @@ app.patch('/api/vendor/status', authenticate, asyncHandler(async (req: Authentic
   );
   if (!result.rows[0]) return res.status(403).json({ error: 'Vendor account is not active' });
   res.json(result.rows[0]);
+}));
+
+app.get('/api/vendor/balance', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
+  const vendor = await pool.query<{ id: string }>('SELECT id FROM vendors WHERE user_id = $1', [req.user.id]);
+  if (!vendor.rows[0]) return res.status(404).json({ error: 'Vendor account not found' });
+  const [available, pending, paid, history] = await Promise.all([
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_kobo ELSE -amount_kobo END), 0)::text AS kobo
+       FROM ledger_entries WHERE account_type = 'VENDOR' AND owner_id = $1`,
+      [req.user.id],
+    ),
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(vendor_net_kobo), 0)::text AS kobo
+       FROM orders o JOIN vendors v ON v.id = o.vendor_id
+       WHERE v.user_id = $1 AND o.payment_status = 'PAID' AND o.status != 'DELIVERED' AND o.status != 'CANCELLED'`,
+      [req.user.id],
+    ),
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(amount_kobo), 0)::text AS kobo
+       FROM ledger_entries WHERE account_type = 'VENDOR' AND owner_id = $1 AND entry_type = 'PAYOUT' AND direction = 'DEBIT'`,
+      [req.user.id],
+    ),
+    pool.query(
+      `SELECT id, order_id, account_type, owner_id, direction, amount_kobo, currency, reference, entry_type, created_at
+       FROM ledger_entries WHERE (account_type = 'VENDOR' AND owner_id = $1)
+          OR (account_type = 'ESCROW_HOLD' AND owner_id = $1)
+       ORDER BY created_at DESC, id DESC LIMIT 100`,
+      [req.user.id],
+    ),
+  ]);
+  res.json({
+    availableBalanceKobo: available.rows[0].kobo,
+    pendingEscrowKobo: pending.rows[0].kobo,
+    totalPaidOutKobo: paid.rows[0].kobo,
+    ledger: history.rows,
+  });
+}));
+
+app.get('/api/courier/balance', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
+  const [available, pending, paid, history] = await Promise.all([
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_kobo ELSE -amount_kobo END), 0)::text AS kobo
+       FROM ledger_entries WHERE account_type = 'COURIER' AND owner_id = $1`,
+      [req.user.id],
+    ),
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(courier_fee_kobo), 0)::text AS kobo
+       FROM orders WHERE courier_id = $1 AND payment_status = 'PAID' AND status != 'DELIVERED' AND status != 'CANCELLED'`,
+      [req.user.id],
+    ),
+    pool.query<{ kobo: string }>(
+      `SELECT COALESCE(SUM(amount_kobo), 0)::text AS kobo
+       FROM ledger_entries WHERE account_type = 'COURIER' AND owner_id = $1 AND entry_type = 'PAYOUT' AND direction = 'DEBIT'`,
+      [req.user.id],
+    ),
+    pool.query(
+      `SELECT id, order_id, account_type, owner_id, direction, amount_kobo, currency, reference, entry_type, created_at
+       FROM ledger_entries WHERE account_type = 'COURIER' AND owner_id = $1
+       ORDER BY created_at DESC, id DESC LIMIT 100`,
+      [req.user.id],
+    ),
+  ]);
+  res.json({
+    availableBalanceKobo: available.rows[0].kobo,
+    pendingEscrowKobo: pending.rows[0].kobo,
+    totalPaidOutKobo: paid.rows[0].kobo,
+    ledger: history.rows,
+  });
+}));
+
+app.get('/api/admin/ledger', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 100)));
+  const offset = Math.max(0, Number(req.query.offset ?? 0));
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(offset)) return res.status(400).json({ error: 'Invalid pagination' });
+  const [entries, count] = await Promise.all([
+    pool.query(
+      `SELECT id, order_id, account_type, owner_id, direction, amount_kobo, currency, reference, entry_type, created_at
+       FROM ledger_entries ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`,
+      [limit, offset],
+    ),
+    pool.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM ledger_entries'),
+  ]);
+  res.json({ entries: entries.rows, pagination: { limit, offset, total: Number(count.rows[0].count) } });
+}));
+
+app.post('/api/admin/payouts/:recipientType/:recipientId/confirm', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const recipientType = String(req.params.recipientType).toUpperCase();
+  if (!['VENDOR', 'COURIER'].includes(recipientType)) return res.status(400).json({ error: 'Invalid payout recipient type' });
+  const parsed = z.object({
+    amountKobo: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    providerPayoutReference: z.string().trim().min(1).max(200),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid payout details' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const payout = await client.query(
+      `INSERT INTO marketplace_payouts
+        (recipient_type, recipient_id, amount_kobo, provider_payout_reference, confirmed_by)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (provider_payout_reference) DO NOTHING
+       RETURNING id, recipient_type, recipient_id, amount_kobo, provider_payout_reference`,
+      [recipientType, String(req.params.recipientId), parsed.data.amountKobo.toString(), parsed.data.providerPayoutReference, req.user!.id],
+    );
+    if (payout.rowCount) {
+      await insertBalancedLedgerPair(
+        client,
+        null,
+        parsed.data.providerPayoutReference,
+        'PAYOUT',
+        { accountType: 'PLATFORM', ownerId: null },
+        {
+          accountType: recipientType === 'VENDOR' ? 'VENDOR' : 'COURIER',
+          ownerId: String(req.params.recipientId),
+        },
+        BigInt(parsed.data.amountKobo),
+      );
+    }
+    await client.query('COMMIT');
+    if (!payout.rows[0]) return res.status(409).json({ error: 'Payout reference already exists' });
+    await recordAdminAudit(req.user!.id, 'payout.confirm', 'payout', payout.rows[0].id, parsed.data, req);
+    res.status(201).json(payout.rows[0]);
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 app.get('/api/admin/orders', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {

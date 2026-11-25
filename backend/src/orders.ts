@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { pool } from './db.js';
 import { config } from './config.js';
 import { canTransitionOrder, type OrderStatus } from './order-state-machine.js';
+import { calculateOrderSplit, insertBalancedLedgerPair } from './marketplace.js';
 
 export interface OrderItemInput {
   service: 'WASH_AND_FOLD' | 'DRY_CLEANING' | 'IRONING';
@@ -74,26 +75,36 @@ export async function createOrder(input: CreateOrderInput) {
     const prices = new Map(priceResult.rows.map((row) => [row.service, BigInt(row.price_kobo)]));
     if (input.items.some((item) => !prices.has(item.service))) throw new Error('SERVICE_UNAVAILABLE');
     const subtotal = input.items.reduce((total, item) => total + BigInt(item.quantity) * prices.get(item.service)!, 0n);
-    const commission = (subtotal * BigInt(vendor.rows[0].commission_basis_points) + 5_000n) / 10_000n;
-    if (subtotal <= 0n || subtotal > BigInt(Number.MAX_SAFE_INTEGER) || commission > BigInt(Number.MAX_SAFE_INTEGER)) {
+    const deliveryFeeText = process.env.COURIER_FEE_KOBO ?? '150000';
+    if (!/^\d+$/.test(deliveryFeeText)) throw new Error('INVALID_ORDER_TOTAL');
+    const deliveryFee = BigInt(deliveryFeeText);
+    const split = calculateOrderSplit(subtotal, deliveryFee, BigInt(vendor.rows[0].commission_basis_points));
+    if (split.totalKobo > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new Error('INVALID_ORDER_TOTAL');
     }
-    const subtotalKobo = Number(subtotal);
-    const commissionKobo = Number(commission);
+    const subtotalKobo = Number(split.subtotalKobo);
+    const commissionKobo = Number(split.platformFeeKobo);
+    const deliveryFeeKobo = Number(split.deliveryFeeKobo);
+    const courierFeeKobo = Number(split.courierFeeKobo);
+    const vendorNetKobo = Number(split.vendorNetKobo);
+    const totalKobo = Number(split.totalKobo);
 
     const orderResult = await client.query<{ id: string }>(
       `INSERT INTO orders (
          customer_id, vendor_id, pickup_address, pickup_location,
          delivery_address, delivery_location, subtotal_kobo, commission_kobo,
+         delivery_fee_kobo, courier_fee_kobo, platform_fee_kobo, vendor_net_kobo,
          status, currency, delivery_otp_hash, delivery_otp_encrypted
        ) VALUES (
          $1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography,
          $6, ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography, $9, $10,
+         $13, $14, $15, $16,
          'CREATED', 'NGN', $11, $12
        ) RETURNING id`,
       [input.customerId, input.vendorId, input.pickupAddress, input.pickupLongitude,
         input.pickupLatitude, input.deliveryAddress, input.deliveryLongitude,
-        input.deliveryLatitude, subtotal.toString(), commission.toString(), deliveryOtpHash, deliveryOtpEncrypted],
+        input.deliveryLatitude, subtotal.toString(), split.platformFeeKobo.toString(), deliveryOtpHash, deliveryOtpEncrypted,
+        split.deliveryFeeKobo.toString(), split.courierFeeKobo.toString(), split.platformFeeKobo.toString(), split.vendorNetKobo.toString()],
     );
     const orderId = orderResult.rows[0].id;
 
@@ -109,7 +120,7 @@ export async function createOrder(input: CreateOrderInput) {
        VALUES ($1, 'CREATED', $2)`,
       [orderId, input.customerId],
     );
-    return { id: orderId, status: 'CREATED' as const, subtotalKobo, commissionKobo, currency: 'NGN', deliveryOtp };
+    return { id: orderId, status: 'CREATED' as const, subtotalKobo, deliveryFeeKobo, courierFeeKobo, platformFeeKobo: commissionKobo, vendorNetKobo, totalKobo, commissionKobo, currency: 'NGN', deliveryOtp };
   });
 }
 
@@ -285,6 +296,7 @@ export async function expireUnacceptedPaidOrders(limit = 100) {
         id: string;
         provider: string;
         provider_reference: string;
+        amount_kobo: string;
       }>(
         `SELECT id, provider, provider_reference FROM payments
          WHERE order_id = $1 AND status = 'SUCCESS'
@@ -328,9 +340,17 @@ export async function confirmOperationsRefund(
       payment_reconciliation_required: boolean;
       customer_id: string;
       vendor_user_id: string;
+      vendor_id: string;
+      subtotal_kobo: string;
+      delivery_fee_kobo: string;
+      courier_fee_kobo: string;
+      platform_fee_kobo: string;
+      vendor_net_kobo: string;
     }>(
       `SELECT o.status, o.payment_status, o.payment_reconciliation_required,
-              o.customer_id, v.user_id AS vendor_user_id
+              o.customer_id, v.user_id AS vendor_user_id, o.vendor_id,
+              o.subtotal_kobo, o.delivery_fee_kobo, o.courier_fee_kobo,
+              o.platform_fee_kobo, o.vendor_net_kobo
        FROM orders o JOIN vendors v ON v.id = o.vendor_id
        WHERE o.id = $1 FOR UPDATE OF o`,
       [orderId],
@@ -346,8 +366,9 @@ export async function confirmOperationsRefund(
       id: string;
       provider: string;
       provider_reference: string;
+      amount_kobo: string;
     }>(
-      `SELECT id, provider, provider_reference FROM payments
+      `SELECT id, provider, provider_reference, amount_kobo FROM payments
        WHERE order_id = $1 AND status = 'SUCCESS'
        ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`,
       [orderId],
@@ -378,6 +399,15 @@ export async function confirmOperationsRefund(
        VALUES ($1, $2, $3, $4, 'OPERATIONS_REFUND_CONFIRMED', $5::JSONB)`,
       [orderId, payment.rows[0].id, payment.rows[0].provider, payment.rows[0].provider_reference,
         JSON.stringify({ actorId, refundReference, reason })],
+    );
+    await insertBalancedLedgerPair(
+      client,
+      orderId,
+      refundReference,
+      'REFUND_REVERSAL',
+      { accountType: 'REFUND_LIABILITY', ownerId: null },
+      { accountType: 'ESCROW_HOLD', ownerId: order.vendor_id },
+      BigInt(payment.rows[0].amount_kobo),
     );
     return {
       id: orderId,
@@ -430,8 +460,20 @@ export async function assignCourier(orderId: string, courierId: string) {
 
 export async function completeDelivery(orderId: string, courierId: string, otp: string) {
   return inTransaction(async (client) => {
-    const result = await client.query<{ status: OrderStatus; customer_id: string; courier_id: string | null; delivery_otp_hash: string | null }>(
-      'SELECT status, customer_id, courier_id, delivery_otp_hash FROM orders WHERE id = $1 FOR UPDATE',
+    const result = await client.query<{
+      status: OrderStatus;
+      customer_id: string;
+      courier_id: string | null;
+      delivery_otp_hash: string | null;
+      vendor_id: string;
+      courier_fee_kobo: string;
+      platform_fee_kobo: string;
+      vendor_net_kobo: string;
+      vendor_user_id: string;
+    }>(
+      `SELECT o.status, o.customer_id, o.courier_id, o.delivery_otp_hash, o.vendor_id,
+              o.courier_fee_kobo, o.platform_fee_kobo, o.vendor_net_kobo, v.user_id AS vendor_user_id
+       FROM orders o JOIN vendors v ON v.id = o.vendor_id WHERE o.id = $1 FOR UPDATE`,
       [orderId],
     );
     const order = result.rows[0];
@@ -442,6 +484,25 @@ export async function completeDelivery(orderId: string, courierId: string, otp: 
     await client.query('UPDATE orders SET status = \'DELIVERED\', delivery_otp_hash = NULL, delivery_otp_encrypted = NULL, updated_at = NOW() WHERE id = $1', [orderId]);
     await client.query("INSERT INTO order_status_history (order_id, status, changed_by) VALUES ($1, 'DELIVERED', $2)", [orderId, courierId]);
     await client.query('DELETE FROM courier_locations WHERE order_id = $1', [orderId]);
+    const releaseReference = `ledger-release:${orderId}`;
+    await insertBalancedLedgerPair(
+      client, orderId, releaseReference, 'VENDOR_EARNING',
+      { accountType: 'VENDOR', ownerId: order.vendor_user_id },
+      { accountType: 'ESCROW_HOLD', ownerId: order.vendor_user_id },
+      BigInt(order.vendor_net_kobo),
+    );
+    await insertBalancedLedgerPair(
+      client, orderId, releaseReference, 'COURIER_EARNING',
+      { accountType: 'COURIER', ownerId: courierId },
+      { accountType: 'ESCROW_HOLD', ownerId: courierId },
+      BigInt(order.courier_fee_kobo),
+    );
+    await insertBalancedLedgerPair(
+      client, orderId, releaseReference, 'PLATFORM_COMMISSION',
+      { accountType: 'PLATFORM', ownerId: null },
+      { accountType: 'ESCROW_HOLD', ownerId: null },
+      BigInt(order.platform_fee_kobo),
+    );
     return { id: orderId, status: 'DELIVERED' as const, customerId: order.customer_id };
   });
 }

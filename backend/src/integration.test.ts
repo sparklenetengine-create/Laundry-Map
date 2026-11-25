@@ -118,6 +118,7 @@ if (!enabled) {
       '002_payment_reconciliation.sql',
       '003_operations_refunds.sql',
       '004_admin_auth_hardening.sql',
+      '005_marketplace_splits_ledger.sql',
     ]);
 
     customerId = await createUser('Customer', 'CUSTOMER');
@@ -247,6 +248,13 @@ if (!enabled) {
     await assert.rejects(completeDelivery(order.id, winningCourier.value.courierId, incorrectOtp), /INVALID_OTP/);
     const completed = await completeDelivery(order.id, winningCourier.value.courierId, order.deliveryOtp);
     assert.equal(completed.status, 'DELIVERED');
+    const earningEntries = await pool.query<{ entry_type: string; direction: string }>(
+      `SELECT entry_type, direction FROM ledger_entries
+       WHERE order_id = $1 AND entry_type IN ('VENDOR_EARNING', 'COURIER_EARNING', 'PLATFORM_COMMISSION')`,
+      [order.id],
+    );
+    assert.equal(earningEntries.rows.filter(({ direction }) => direction === 'CREDIT').length, 3);
+    assert.equal(earningEntries.rows.filter(({ direction }) => direction === 'DEBIT').length, 3);
   });
 
   test('expires unaccepted paid orders and allows operations to confirm and audit completed refunds', async () => {
@@ -288,6 +296,12 @@ if (!enabled) {
     );
     assert.equal(refundLog.rows[0].details.actorId, adminId);
     assert.equal(refundLog.rows[0].details.refundReference, `${prefix}-refund-1`);
+    const reversalEntries = await pool.query<{ direction: string }>(
+      `SELECT direction FROM ledger_entries
+       WHERE order_id = $1 AND entry_type = 'REFUND_REVERSAL'`,
+      [orderId],
+    );
+    assert.equal(reversalEntries.rows.length, 2);
   });
 
   test('records webhook idempotency, amount mismatch, and late cancelled payment reconciliation', async () => {
