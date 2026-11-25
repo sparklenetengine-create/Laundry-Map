@@ -62,6 +62,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Run multi-role lifecycle tests
+        run: npm run test:lifecycle
+
       - name: Measure test coverage
         run: npm run test:coverage
 

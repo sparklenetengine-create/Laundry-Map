@@ -348,16 +348,19 @@ RUN_INTEGRATION_TESTS=true npm test
 RUN_INTEGRATION_TESTS=true npm run test:coverage
 ```
 
+Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. The suite requires PostgreSQL/PostGIS and Redis and cleanly skips both lifecycle and legacy database scenarios when those services are unreachable. In CI, migrations, PostgreSQL/PostGIS, Redis, lifecycle tests, unit tests, coverage, and production builds run automatically.
+
 `.github/workflows/ci.yml` runs migrations and those integration tests against PostgreSQL/PostGIS and Redis service containers, then typechecks, measures coverage, and builds with `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`.
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-22` · **Runtime:** Node.js 22.22.0 · **Environment:** Alpine Linux local shell without PostgreSQL 16/PostGIS, Redis, or Docker. A musl-compatible Node.js runtime was bootstrapped under `/tmp` for these checks.
+**Verification timestamp:** `2026-11-25` · **Runtime:** Node.js 22 · **Environment:** Local Codespace shell without a local PostgreSQL/PostGIS or Redis service; Docker CLI unavailable.
 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
-| Unit/API/frontend tests | **22 passed, 1 skipped** | `npm test`; backend 17/17 and frontend 5/5. The skipped case is the opt-in PostgreSQL/PostGIS/Redis integration suite. |
+| Unit/API/frontend tests | **24 passed, 2 skipped** | `npm test`; backend unit/API suites plus database/lifecycle skips and frontend 5/5. |
+| Dedicated lifecycle suite | **Clean skip** | `npm run test:lifecycle`; PostgreSQL/PostGIS/Redis unavailable locally. It runs automatically in CI with service containers. |
 | Instrumented coverage | **48.25% lines / 75.50% branches / 53.82% functions** | `npm run test:coverage`; 22 passed, 1 service-backed integration test skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
 | PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
