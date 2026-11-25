@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 const testSecret = 'laundry-map-api-test-secret-with-more-than-32-characters';
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = testSecret;
+process.env.OTP_ENCRYPTION_KEY = 'laundry-map-api-test-otp-key-material-over-32-bytes';
 process.env.DATABASE_URL = 'postgres://laundry:laundry@127.0.0.1:5432/laundry_map';
 process.env.REDIS_URL = 'redis://127.0.0.1:6379';
 process.env.WEB_ORIGIN = 'http://localhost:3000';
@@ -43,6 +44,12 @@ test('health endpoint responds over HTTP without data services', async () => {
   console.info(`METRIC API_GET_HEALTH_LIVE_P50_MS=${percentile(0.5).toFixed(2)} API_GET_HEALTH_LIVE_P95_MS=${percentile(0.95).toFixed(2)} SAMPLES=${latencies.length}`);
 });
 
+test('Render health endpoint returns the canonical status response', async () => {
+  const response = await fetch(`${apiUrl}/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
 test('vendor search rejects invalid coordinates before querying the database', async () => {
   const response = await fetch(`${apiUrl}/api/vendors?latitude=91&longitude=7.6`);
   assert.equal(response.status, 400);
@@ -57,6 +64,36 @@ test('authenticated order creation rejects invalid payloads before database acce
   });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error, 'Invalid order');
+});
+
+test('refund confirmation requires an authenticated operations account', async () => {
+  const unauthenticated = await fetch(`${apiUrl}/api/operations/orders/not-a-uuid/refund`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refundReference: 'provider-refund-1', reason: 'Confirmed by operations' }),
+  });
+  assert.equal(unauthenticated.status, 401);
+
+  const customerRequest = await fetch(`${apiUrl}/api/operations/orders/not-a-uuid/refund`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${customerToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refundReference: 'provider-refund-1', reason: 'Confirmed by operations' }),
+  });
+  assert.equal(customerRequest.status, 403);
+});
+
+test('ledger balance endpoints enforce persona authorization', async () => {
+  const unauthenticated = await fetch(`${apiUrl}/api/vendor/balance`);
+  assert.equal(unauthenticated.status, 401);
+  const vendorToken = jwt.sign({ role: 'VENDOR' }, testSecret, { subject: '7d9d3e51-0912-45ab-8c6a-c41c9e431172', expiresIn: '5m' });
+  const customerAsVendor = await fetch(`${apiUrl}/api/vendor/balance`, {
+    headers: { Authorization: `Bearer ${customerToken}` },
+  });
+  assert.equal(customerAsVendor.status, 403);
+  const courierAsAdmin = await fetch(`${apiUrl}/api/admin/ledger`, {
+    headers: { Authorization: `Bearer ${vendorToken}` },
+  });
+  assert.equal(courierAsAdmin.status, 403);
 });
 
 test('authenticated Socket.IO health ping returns an acknowledgement', async () => {

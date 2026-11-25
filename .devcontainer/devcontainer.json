@@ -10,9 +10,6 @@
     "3000": { "label": "Laundry Map PWA", "onAutoForward": "openBrowser" },
     "4000": { "label": "Laundry Map API", "onAutoForward": "notify" }
   },
-  "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": { "moby": true, "installDockerBuildx": true }
-  },
   "customizations": {
     "vscode": {
       "extensions": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode", "bradlc.vscode-tailwindcss", "ms-azuretools.vscode-docker", "mtxr.sqltools", "mtxr.sqltools-driver-pg"],

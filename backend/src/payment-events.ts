@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { pool } from './db.js';
+import { insertBalancedLedgerPair } from './marketplace.js';
 
 export type PaymentProvider = 'PAYSTACK' | 'FLUTTERWAVE';
 
@@ -9,6 +10,7 @@ export interface VerifiedPaymentEvent {
   reference: string | null;
   amountKobo: number | null;
   currency: string | null;
+  gatewayFeeKobo?: number;
 }
 
 function safeEqual(left: Buffer, right: Buffer) {
@@ -39,6 +41,16 @@ function amountToKobo(value: unknown) {
   return Number.isSafeInteger(kobo) && kobo > 0 ? kobo : null;
 }
 
+export function nairaToKobo(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const text = String(value).trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  const kobo = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+  if (kobo <= 0n || kobo > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(kobo);
+}
+
 export function parsePaymentEvent(provider: PaymentProvider, rawBody: Buffer): VerifiedPaymentEvent | null {
   let payload: unknown;
   try {
@@ -62,12 +74,16 @@ export function parsePaymentEvent(provider: PaymentProvider, rawBody: Buffer): V
     ? typeof data.amount === 'number' && Number.isSafeInteger(data.amount) && data.amount > 0 ? data.amount : null
     : amountToKobo(data.amount);
   const currency = typeof data.currency === 'string' ? data.currency : null;
+  const gatewayFee = provider === 'PAYSTACK' && typeof data.fees === 'number' && Number.isSafeInteger(data.fees) && data.fees >= 0
+    ? data.fees
+    : null;
   return {
     eventId,
     eventType: isSuccessful ? 'payment.success' : isFailure ? 'payment.failed' : eventType,
     reference: isSuccessful || isFailure ? reference : null,
     amountKobo: isSuccessful || isFailure ? amountKobo : null,
     currency: isSuccessful || isFailure ? currency : null,
+    ...(gatewayFee !== null ? { gatewayFeeKobo: gatewayFee } : {}),
   };
 }
 
@@ -163,12 +179,19 @@ export async function processPaymentEvent(
       payment_status: string;
       order_status: string;
       order_payment_status: string;
+      subtotal_kobo: string;
+      delivery_fee_kobo: string;
+      courier_fee_kobo: string;
+      platform_fee_kobo: string;
+      vendor_net_kobo: string;
     } | undefined;
     if (paymentKey?.rows[0]) {
       await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [paymentKey.rows[0].order_id]);
       const lockedPayment = await client.query<NonNullable<typeof matched>>(
         `SELECT p.id, p.order_id, o.customer_id, v.user_id AS vendor_user_id, p.amount_kobo,
-                p.status AS payment_status, o.status AS order_status, o.payment_status AS order_payment_status
+                p.status AS payment_status, o.status AS order_status, o.payment_status AS order_payment_status,
+                o.subtotal_kobo, o.delivery_fee_kobo, o.courier_fee_kobo,
+                o.platform_fee_kobo, o.vendor_net_kobo
          FROM payments p JOIN orders o ON o.id = p.order_id JOIN vendors v ON v.id = o.vendor_id
          WHERE p.id = $1 FOR UPDATE OF p`,
         [paymentKey.rows[0].id],
@@ -197,10 +220,32 @@ export async function processPaymentEvent(
         result = 'reconciliation_required';
       } else if (matched.payment_status === 'INITIALIZED' && matched.order_payment_status === 'PENDING') {
         await client.query("UPDATE payments SET status = 'SUCCESS', updated_at = NOW() WHERE id = $1", [matched.id]);
+        const settlementReference = `charge-settlement:${event.eventId}:${event.reference}`;
+        await insertBalancedLedgerPair(
+          client,
+          matched.order_id,
+          settlementReference,
+          'ORDER_PAYMENT',
+          { accountType: 'ESCROW_HOLD', ownerId: matched.vendor_user_id },
+          { accountType: 'PLATFORM', ownerId: null },
+          BigInt(matched.amount_kobo),
+        );
+        if (event.gatewayFeeKobo !== undefined && event.gatewayFeeKobo >= 0) {
+          await insertBalancedLedgerPair(
+            client,
+            matched.order_id,
+            settlementReference,
+            'GATEWAY_FEE',
+            { accountType: 'PLATFORM', ownerId: null },
+            { accountType: 'ESCROW_HOLD', ownerId: matched.vendor_user_id },
+            BigInt(event.gatewayFeeKobo),
+          );
+        }
         await client.query(
-          `UPDATE orders SET payment_status = 'PAID', vendor_response_deadline = NOW() + INTERVAL '2 minutes', updated_at = NOW()
+          `UPDATE orders SET payment_status = 'PAID', vendor_response_deadline = NOW() + INTERVAL '2 minutes',
+             gateway_fee_kobo = $2, ledger_settlement_reference = $3, updated_at = NOW()
            WHERE id = $1`,
-          [matched.order_id],
+          [matched.order_id, event.gatewayFeeKobo ?? 0, settlementReference],
         );
         result = 'confirmed';
       } else if (matched.payment_status === 'SUCCESS') {
