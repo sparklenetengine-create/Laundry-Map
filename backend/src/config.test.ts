@@ -53,3 +53,15 @@ test('accepts a valid production origin and normalizes proxy hop counts', () => 
   assert.equal(config.TRUST_PROXY, 1);
   assert.deepEqual(config.socketTransports, ['websocket', 'polling']);
 });
+
+test('accepts CORS_ORIGIN and merges it with WEB_ORIGIN aliases', () => {
+  const config = validateRuntimeEnvironment({
+    ...validProductionEnvironment,
+    CORS_ORIGIN: 'https://laundrymap.ng,https://www.laundrymap.ng',
+  });
+  assert.deepEqual(config.WEB_ORIGIN, [
+    'https://laundrymap.ng',
+    'https://www.laundrymap.ng',
+    'https://laundry.example.com',
+  ]);
+});

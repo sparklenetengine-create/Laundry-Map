@@ -23,6 +23,7 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - [Security and Payments](#security-and-payments)
 - [Testing and Quality](#testing-and-quality)
 - [Partner Provisioning](#partner-provisioning)
+- [Production Deployment (Vercel + Render + Custom Domains)](#production-deployment-vercel--render--custom-domains)
 - [Production Readiness](#production-readiness)
 - [Current Boundaries](#current-boundaries)
 
@@ -117,7 +118,7 @@ State transitions are checked in application code and performed under `SELECT ..
 | Persistence | PostgreSQL 16, PostGIS, parameterized SQL, `pg` connection pool |
 | Authentication | bcrypt password hashing and signed JWTs |
 | Local infrastructure | Docker Compose, PostGIS and Redis health checks |
-| Development environment | GitHub Codespaces dev container with Docker-in-Docker feature |
+| Development environment | GitHub Codespaces dev container using Docker Compose services |
 
 ```text
 .
@@ -187,6 +188,7 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `OTP_ENCRYPTION_KEY` | API, Compose | Independent environment-store key material of at least 32 UTF-8 bytes for AES-GCM delivery-code encryption. Rotating `JWT_SECRET` does not invalidate active delivery codes. |
 | `JWT_EXPIRES_IN` | API | JWT lifetime; defaults to `12h`. |
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
+| `CORS_ORIGIN` | API | Production alias for `WEB_ORIGIN`; comma-separated HTTPS origins are also accepted. |
 | `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
 | `DATABASE_SSL` | API | Must be `true` in production; certificate validation is enabled. |
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
@@ -228,6 +230,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /health/live` | Public | Process liveness |
+| `GET /health` | Public | Canonical Render health response: `{"status":"ok"}` |
 | `GET /health/ready` | Public | PostgreSQL and Redis readiness |
 | `POST /api/auth/register` | Public | Register a customer |
 | `POST /api/auth/login` | Public | Authenticate a customer, vendor, or courier |
@@ -369,6 +372,50 @@ Required environment variables:
 For `VENDOR`, also provide `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `LATITUDE`, and `LONGITUDE`. Service prices default to the pilot catalog in naira and can be overridden with `WASH_AND_FOLD_PRICE_NAIRA`, `DRY_CLEANING_PRICE_NAIRA`, and `IRONING_PRICE_NAIRA`. The command hashes passwords and creates the user, vendor, and catalog rows transactionally.
 
 The seeded `.example` vendor accounts populate the local directory only; they are not operational login accounts. Do not put partner passwords in committed files or shell history.
+
+## Production Deployment (Vercel + Render + Custom Domains)
+
+### DNS
+
+- Create the apex `A`/`AAAA` records shown by Vercel for `laundrymap.ng`, or use Vercel's recommended DNS configuration.
+- Create a `CNAME` record for `www` pointing to Vercel's assigned hostname.
+- Create a `CNAME` record for `api` pointing to the hostname assigned to the Render web service.
+- Add and verify both custom domains in Vercel and the `api` domain in Render. HTTPS certificates and redirects are managed by those platforms.
+
+### Vercel frontend
+
+Import the repository, set **Root Directory** to `frontend`, and deploy with the checked-in `frontend/vercel.json`. Configure:
+
+- `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`
+- `NEXT_PUBLIC_SOCKET_URL=https://api.laundrymap.ng`
+
+The public values are build-time variables. Redeploy the frontend after changing them.
+
+### Render backend
+
+Use the root `render.yaml` Blueprint. Render creates the Node 22 web service in Frankfurt with the `/health` health check, migration pre-deploy command, and starter plan. Set these secret values in the Render environment group or service:
+
+- `DATABASE_URL` (managed PostgreSQL/Neon-style TLS connection string)
+- `DATABASE_SSL=true`
+- `REDIS_URL` (authenticated `rediss://` connection)
+- `JWT_SECRET`
+- `OTP_ENCRYPTION_KEY`
+- `PAYSTACK_SECRET_KEY`
+- `FLUTTERWAVE_SECRET_KEY`
+- `FLUTTERWAVE_SECRET_HASH`
+
+Keep `CORS_ORIGIN=https://laundrymap.ng,https://www.laundrymap.ng`, `WEB_ORIGIN=https://laundrymap.ng,https://www.laundrymap.ng`, `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`, `TRUST_PROXY=1`, `SOCKET_IO_TRANSPORTS=websocket,polling`, `NODE_ENV=production`, and `PORT=10000`.
+
+### Managed database
+
+Provision PostgreSQL 16 with PostGIS and create it as a database superuser or with privileges equivalent to creating extensions. Run this once before the migration:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+```
+
+The Render pre-deploy command applies the tracked migrations with the advisory-lock migration runner. The application container and migration runner must use the same `DATABASE_URL`.
 
 ## Production Readiness
 

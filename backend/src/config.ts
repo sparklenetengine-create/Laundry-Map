@@ -24,7 +24,8 @@ function createEnvironmentSchema(production: boolean) {
   return z.object({
     JWT_SECRET: z.string().min(32),
     OTP_ENCRYPTION_KEY: z.string().min(32).refine((value) => Buffer.byteLength(value, 'utf8') >= 32),
-    WEB_ORIGIN: originList,
+    CORS_ORIGIN: originList.optional(),
+    WEB_ORIGIN: originList.optional(),
     NEXT_PUBLIC_API_URL: z.string().url().refine((value) => {
       const parsed = new URL(value);
       const isOrigin = parsed.origin === value.replace(/\/$/, '') && !parsed.username && !parsed.password && parsed.pathname === '/' && !parsed.search && !parsed.hash;
@@ -41,6 +42,14 @@ function createEnvironmentSchema(production: boolean) {
       }
       return transports as ('websocket' | 'polling')[];
     }),
+  }).superRefine((value, context) => {
+    if (!value.CORS_ORIGIN?.length && !value.WEB_ORIGIN?.length) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['WEB_ORIGIN'],
+        message: 'Set WEB_ORIGIN or CORS_ORIGIN',
+      });
+    }
   });
 }
 
@@ -51,7 +60,8 @@ export function validateRuntimeEnvironment(environment: NodeJS.ProcessEnv = proc
     const invalidVariables = [...new Set(parsed.error.issues.map((issue) => issue.path.join('.')))];
     throw new Error(`Invalid runtime configuration: ${invalidVariables.join(', ')}`);
   }
-  return { ...parsed.data, production, socketTransports: parsed.data.SOCKET_IO_TRANSPORTS };
+  const origins = [...new Set([...(parsed.data.CORS_ORIGIN ?? []), ...(parsed.data.WEB_ORIGIN ?? [])])];
+  return { ...parsed.data, WEB_ORIGIN: origins, production, socketTransports: parsed.data.SOCKET_IO_TRANSPORTS };
 }
 
 export const config = validateRuntimeEnvironment();

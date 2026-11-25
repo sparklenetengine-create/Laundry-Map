@@ -44,6 +44,12 @@ test('health endpoint responds over HTTP without data services', async () => {
   console.info(`METRIC API_GET_HEALTH_LIVE_P50_MS=${percentile(0.5).toFixed(2)} API_GET_HEALTH_LIVE_P95_MS=${percentile(0.95).toFixed(2)} SAMPLES=${latencies.length}`);
 });
 
+test('Render health endpoint returns the canonical status response', async () => {
+  const response = await fetch(`${apiUrl}/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
 test('vendor search rejects invalid coordinates before querying the database', async () => {
   const response = await fetch(`${apiUrl}/api/vendors?latitude=91&longitude=7.6`);
   assert.equal(response.status, 400);

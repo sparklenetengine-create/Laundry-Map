@@ -141,6 +141,7 @@ function asyncHandler<T extends Request = Request>(handler: (req: T, res: Respon
 }
 
 app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
+app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
 app.get('/health/ready', asyncHandler(async (_req, res) => {
   try {
     await Promise.all([pool.query('SELECT 1'), redis.ping()]);
