@@ -1,0 +1,316 @@
+:root {
+  color-scheme: light;
+  --ink: #172554;
+  --muted: #475569;
+  --paper: #ffffff;
+  --white: #ffffff;
+  --line: #dbeafe;
+  --green: #1d4ed8;
+  --lime: #dbeafe;
+  --coral: #2563eb;
+}
+
+body,
+.app-shell {
+  background: #ffffff;
+  color: #172554;
+}
+
+.brand,
+.hero h1 em,
+.persona-tab.active,
+.tab-indicator,
+.demo-link,
+.partner-row.chosen .partner-name strong,
+.live-location,
+.delivery-code,
+.area-note a,
+.text-button {
+  color: #1d4ed8;
+}
+
+.primary-link {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.brand-mark,
+.primary-link,
+.solid-button,
+.auth-form .solid-button,
+.vendor-order > .solid-button {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.brand-light {
+  color: #475569;
+}
+
+.location-chip,
+.service-icon,
+.order-symbol,
+.service-note-icon,
+.signed-check,
+.area-pin,
+.partner-number,
+.service-row.selected .service-icon {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.location-chip {
+  border: 1px solid #dbeafe;
+}
+
+.hero-art {
+  background: #eff6ff;
+}
+
+.sun-disc {
+  background: #bfdbfe;
+}
+
+.basket {
+  background: #1d4ed8;
+}
+
+.basket:before {
+  border-color: #1e40af;
+}
+
+.basket span {
+  background: #1e3a8a;
+}
+
+.cloth-one {
+  background: #ffffff;
+}
+
+.cloth-two {
+  background: #93c5fd;
+}
+
+.cloth-three {
+  background: #dbeafe;
+}
+
+.art-caption {
+  color: #1e3a8a;
+}
+
+.eyebrow,
+.hero-copy p,
+.service-copy small,
+.partner-name small,
+.intro-note,
+.area-note p,
+.auth-route-card > p {
+  color: #475569;
+}
+
+.eyebrow-line,
+.note-rule {
+  background: #2563eb;
+}
+
+.persona-tab.active .tab-indicator {
+  background: #1d4ed8;
+}
+
+.notice {
+  background: #eff6ff;
+  border-left-color: #2563eb;
+  color: #1e3a8a;
+}
+
+.persona-tab:hover,
+.account-button:hover,
+.text-button:hover,
+.demo-link:hover {
+  color: #1e40af;
+}
+
+.service-row:hover,
+.partner-row:hover {
+  background: #f8fbff;
+}
+
+.service-row.selected .service-icon,
+.check-mark.checked {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.partner-number,
+.partner-number.tone-1,
+.partner-number.tone-2 {
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.partner-row > svg,
+.partner-distance,
+.section-index,
+.empty-note {
+  color: #475569;
+}
+
+.booking-panel,
+.admin-sidebar {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.booking-panel .panel-topline,
+.booking-panel .field-label,
+.booking-panel .address-hint,
+.booking-panel .summary-line,
+.booking-panel .secure-note {
+  color: #dbeafe;
+}
+
+.booking-panel h3,
+.booking-panel .summary-line strong,
+.demo-order-preview strong {
+  color: #ffffff;
+}
+
+.demo-order-preview .eyebrow,
+.demo-order-preview small {
+  color: #dbeafe;
+}
+
+.booking-panel textarea {
+  background: #ffffff;
+  border-color: #bfdbfe;
+  color: #172554;
+}
+
+.booking-panel textarea::placeholder {
+  color: #475569;
+}
+
+.booking-panel textarea:focus,
+.auth-form input:focus,
+.partner-filters input:focus,
+.partner-filters select:focus,
+.delivery-confirm input:focus,
+.admin-login-card input:focus {
+  border-color: #1d4ed8;
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.booking-panel .address-hint .text-button,
+.booking-panel .solid-button {
+  background: #ffffff;
+  color: #1d4ed8;
+}
+
+.solid-button:hover {
+  background: #1e40af;
+}
+
+.booking-panel .solid-button:hover {
+  background: #dbeafe;
+}
+
+.secondary-button {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+}
+
+.secondary-button:hover {
+  background: #dbeafe;
+}
+
+.service-note,
+.admin-login,
+.admin-shell {
+  background: #ffffff;
+}
+
+.service-note {
+  border-color: #dbeafe;
+}
+
+.auth-panel,
+.auth-route-card,
+.signed-in,
+.vendor-order,
+.dispatch-card,
+.access-prompt,
+.admin-login-card,
+.admin-metrics article,
+.admin-table article {
+  background: #ffffff;
+  border-color: #dbeafe;
+}
+
+.auth-form input,
+.partner-filters input,
+.partner-filters select,
+.delivery-confirm input,
+.admin-login-card input {
+  background: #ffffff;
+  color: #172554;
+  border-color: #bfdbfe;
+}
+
+.auth-form .solid-button,
+.auth-route .auth-form .solid-button {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.text-button,
+.demo-link,
+.auth-route-partner,
+.auth-route-back {
+  color: #1d4ed8;
+}
+
+.area-pin,
+.service-note-icon,
+.signed-check {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.route-dot.pickup,
+.route-dot.delivery {
+  background: #2563eb;
+}
+
+.route-connector {
+  background: #bfdbfe;
+}
+
+.admin-sidebar > strong span,
+.admin-sidebar nav button,
+.admin-signout {
+  color: #dbeafe;
+}
+
+.admin-sidebar nav button.active {
+  background: #ffffff;
+  color: #1d4ed8;
+}
+
+.admin-actions button {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+}
+
+.admin-actions button:hover {
+  background: #dbeafe;
+}
+
+:is(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}

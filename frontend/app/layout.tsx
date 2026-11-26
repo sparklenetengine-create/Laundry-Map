@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import './blue-theme.css';
 
 export const metadata: Metadata = {
   title: 'Laundry Map | Care for every load',
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#f4f4ed',
+  themeColor: '#ffffff',
   width: 'device-width',
   initialScale: 1,
 };
