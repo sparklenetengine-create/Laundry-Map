@@ -1,5 +1,6 @@
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import type { ParamsDictionary } from 'express-serve-static-core';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { createServer } from 'node:http';
@@ -8,7 +9,6 @@ import { Server } from 'socket.io';
 import { Redis } from 'ioredis';
 import { createAdapter } from '@socket.io/redis-adapter';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
-import type { ParamsDictionary } from 'express-serve-static-core';
 import type { ParsedQs } from 'qs';
 import { z } from 'zod';
 import { pool } from './db.js';
@@ -51,7 +51,7 @@ interface AuthenticatedRequest<
   ReqQuery = ParsedQs,
 > extends Request<P, ResBody, ReqBody, ReqQuery> {
   user?: { id: string; role: 'CUSTOMER' | 'VENDOR' | 'COURIER' | 'ADMIN' };
-}
+};
 
 
 function verifyToken(token: string) {
