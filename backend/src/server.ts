@@ -8,6 +8,8 @@ import { Server } from 'socket.io';
 import { Redis } from 'ioredis';
 import { createAdapter } from '@socket.io/redis-adapter';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
+import type { ParamsDictionary } from 'express-serve-static-core';
+import type { ParsedQs } from 'qs';
 import { z } from 'zod';
 import { pool } from './db.js';
 import { acceptVendorOrder, completeDelivery, confirmOperationsRefund, createOrder, expireUnacceptedPaidOrders, getOrderForActor, listCustomerOrders, listVendorOrders, transitionOrder } from './orders.js';
@@ -42,9 +44,15 @@ if (useRedisAdapter) {
   io.adapter(createAdapter(redis, redisSub));
 }
 
-interface AuthenticatedRequest extends Request {
+interface AuthenticatedRequest<
+  P = ParamsDictionary,
+  ResBody = any,
+  ReqBody = any,
+  ReqQuery = ParsedQs,
+> extends Request<P, ResBody, ReqBody, ReqQuery> {
   user?: { id: string; role: 'CUSTOMER' | 'VENDOR' | 'COURIER' | 'ADMIN' };
 }
+
 
 function verifyToken(token: string) {
   const payload = jwt.verify(token, jwtSecret as string) as JwtPayload;
