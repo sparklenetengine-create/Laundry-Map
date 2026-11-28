@@ -20,7 +20,6 @@ body,
 .hero h1 em,
 .persona-tab.active,
 .tab-indicator,
-.demo-link,
 .partner-row.chosen .partner-name strong,
 .live-location,
 .delivery-code,
@@ -41,6 +40,16 @@ body,
 .vendor-order > .solid-button {
   background: #1d4ed8;
   color: #ffffff;
+}
+
+.brand-mark {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.admin-brand .brand-mark {
+  background: #ffffff;
+  color: #1d4ed8;
 }
 
 .brand-light {
@@ -127,7 +136,7 @@ body,
 .persona-tab:hover,
 .account-button:hover,
 .text-button:hover,
-.demo-link:hover {
+.map-zones button:not(.active):hover {
   color: #1e40af;
 }
 
@@ -173,12 +182,12 @@ body,
 
 .booking-panel h3,
 .booking-panel .summary-line strong,
-.demo-order-preview strong {
+.order-preview strong {
   color: #ffffff;
 }
 
-.demo-order-preview .eyebrow,
-.demo-order-preview small {
+.order-preview .eyebrow,
+.order-preview small {
   color: #dbeafe;
 }
 
@@ -267,7 +276,6 @@ body,
 }
 
 .text-button,
-.demo-link,
 .auth-route-partner,
 .auth-route-back {
   color: #1d4ed8;
@@ -293,6 +301,10 @@ body,
 .admin-sidebar nav button,
 .admin-signout {
   color: #dbeafe;
+}
+
+.admin-brand {
+  color: #ffffff;
 }
 
 .admin-sidebar nav button.active {

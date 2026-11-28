@@ -3,10 +3,18 @@ import './globals.css';
 import './blue-theme.css';
 
 export const metadata: Metadata = {
-  title: 'Laundry Map | Care for every load',
-  description: 'Laundry pickup, expert care, and delivery across Karu and Mararaba.',
+  title: 'Laundry Map | Local laundry, live',
+  description: 'Book trusted laundry pickup and delivery across Karu, Mararaba, Nyanya, Nasarawa and Abuja.',
   manifest: '/manifest.json',
   applicationName: 'Laundry Map',
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: { url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' },
+  },
   appleWebApp: { capable: true, statusBarStyle: 'default', title: 'Laundry Map' },
 };
 

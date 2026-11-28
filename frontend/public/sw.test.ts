@@ -57,7 +57,7 @@ test('install caches the app shell and activates the worker immediately', async 
   worker.handlers.get('install')?.({ waitUntil(task) { installTask = task; } });
   await installTask;
 
-  assert.equal([...worker.entries.keys()].sort().join(','), '/,/icon.svg,/manifest.json');
+  assert.equal([...worker.entries.keys()].sort().join(','), '/,/apple-touch-icon.png,/icon-192.png,/icon-512.png,/icon.svg,/manifest.json');
   assert.equal(worker.skippedWaiting, true);
 });
 

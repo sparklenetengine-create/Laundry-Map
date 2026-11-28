@@ -209,6 +209,12 @@ export async function getOrderForActor(orderId: string, actorId: string, actorRo
   const result = await pool.query(
     `SELECT o.id, o.status, o.subtotal_kobo, o.commission_kobo, o.currency,
             o.pickup_address, o.delivery_address, o.created_at, o.updated_at,
+            ST_Y(o.pickup_location::geometry) AS pickup_latitude,
+            ST_X(o.pickup_location::geometry) AS pickup_longitude,
+            ST_Y(o.delivery_location::geometry) AS delivery_latitude,
+            ST_X(o.delivery_location::geometry) AS delivery_longitude,
+            ST_Y(v.location::geometry) AS vendor_latitude,
+            ST_X(v.location::geometry) AS vendor_longitude,
             o.payment_status, o.vendor_accepted_at, o.vendor_response_deadline,
             COALESCE(json_agg(json_build_object(
               'service', i.service, 'quantity', i.quantity, 'unitPriceKobo', i.unit_price_kobo
@@ -217,7 +223,7 @@ export async function getOrderForActor(orderId: string, actorId: string, actorRo
                       FROM order_status_history h WHERE h.order_id = o.id), '[]') AS history
     FROM orders o JOIN vendors v ON v.id = o.vendor_id LEFT JOIN order_items i ON i.order_id = o.id
     WHERE o.id = $1 AND ($2 = 'ADMIN' OR o.customer_id = $3 OR v.user_id = $3 OR o.courier_id = $3)
-     GROUP BY o.id`,
+     GROUP BY o.id, v.id`,
     [orderId, actorRole, actorId],
   );
   return result.rows[0] ?? null;
@@ -240,12 +246,19 @@ export async function listVendorOrders(vendorId: string) {
 export async function listCustomerOrders(customerId: string) {
   const result = await pool.query(
     `SELECT o.id, o.status, o.payment_status, o.subtotal_kobo, o.created_at, o.delivery_otp_encrypted,
+            o.pickup_address, o.delivery_address,
+            ST_Y(o.pickup_location::geometry) AS pickup_latitude,
+            ST_X(o.pickup_location::geometry) AS pickup_longitude,
+            ST_Y(o.delivery_location::geometry) AS delivery_latitude,
+            ST_X(o.delivery_location::geometry) AS delivery_longitude,
+            ST_Y(v.location::geometry) AS vendor_latitude,
+            ST_X(v.location::geometry) AS vendor_longitude,
             COALESCE(json_agg(json_build_object('service', i.service, 'quantity', i.quantity))
               FILTER (WHERE i.id IS NOT NULL), '[]') AS items,
             COALESCE((SELECT json_agg(json_build_object('status', h.status, 'at', h.created_at) ORDER BY h.created_at)
                       FROM order_status_history h WHERE h.order_id = o.id), '[]') AS history
-     FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
-     WHERE o.customer_id = $1 GROUP BY o.id ORDER BY o.created_at DESC LIMIT 100`,
+     FROM orders o JOIN vendors v ON v.id = o.vendor_id LEFT JOIN order_items i ON i.order_id = o.id
+     WHERE o.customer_id = $1 GROUP BY o.id, v.id ORDER BY o.created_at DESC LIMIT 100`,
     [customerId],
   );
   return result.rows.map(({ delivery_otp_encrypted, ...order }) => ({

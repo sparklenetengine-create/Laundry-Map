@@ -1,8 +1,24 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Brand from '../components/Brand';
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+const API = process.env.NEXT_PUBLIC_API_URL ?? '';
+const serviceOptions = [
+  { id: 'WASH_AND_FOLD', label: 'Wash & Fold' },
+  { id: 'DRY_CLEANING', label: 'Dry Cleaning' },
+  { id: 'IRONING', label: 'Ironing' },
+] as const;
+type AdminTab = 'overview' | 'users' | 'vendors' | 'couriers' | 'orders' | 'refunds' | 'ledger' | 'settings' | 'audit';
+
+function formatKobo(value: string | number) {
+  return new Intl.NumberFormat('en-NG', {
+    style: 'currency',
+    currency: 'NGN',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(Number(value) / 100);
+}
 
 type Overview = {
   activeOrdersByStatus: { status: string; count: number }[];
@@ -13,6 +29,7 @@ type Overview = {
 };
 
 async function apiRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  if (!API) throw new Error('NEXT_PUBLIC_API_URL is not configured.');
   const response = await fetch(`${API}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...init?.headers },
@@ -27,9 +44,12 @@ export default function AdminPortal() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [notice, setNotice] = useState('');
-  const [tab, setTab] = useState<'overview' | 'users' | 'vendors' | 'couriers' | 'orders' | 'refunds' | 'ledger' | 'settings'>('overview');
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [overview, setOverview] = useState<Overview | null>(null);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
+  const [priceValues, setPriceValues] = useState<Record<string, string>>({});
+  const [settingValues, setSettingValues] = useState<Record<string, string>>({});
+  const [refundValues, setRefundValues] = useState<Record<string, { reference: string; reason: string }>>({});
 
   useEffect(() => {
     const saved = localStorage.getItem('laundryMapAdminToken');
@@ -44,6 +64,7 @@ export default function AdminPortal() {
   async function login(event: React.FormEvent) {
     event.preventDefault();
     try {
+      if (!API) throw new Error('NEXT_PUBLIC_API_URL is not configured.');
       const response = await fetch(`${API}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -69,8 +90,21 @@ export default function AdminPortal() {
       } else if (nextTab === 'ledger') {
         const result = await apiRequest<{ entries: Record<string, unknown>[] }>('/api/admin/ledger?limit=100&offset=0', token);
         setRows(result.entries);
+      } else if (nextTab === 'vendors') {
+        const [vendorRows, catalog] = await Promise.all([
+          apiRequest<Record<string, unknown>[]>('/api/admin/vendors', token),
+          apiRequest<{ id: string; services: { service: string; priceKobo: number }[] }[]>('/api/vendors?latitude=8.9912&longitude=7.6031', token),
+        ]);
+        const prices = new Map(catalog.map((vendor) => [vendor.id, vendor.services]));
+        setRows(vendorRows.map((vendor) => ({ ...vendor, services: prices.get(String(vendor.id)) ?? [] })));
       } else {
-        setRows(await apiRequest<Record<string, unknown>[]>(`/api/admin/${nextTab}`, token));
+        const result = await apiRequest<unknown>(`/api/admin/${nextTab}`, token);
+        const nextRows = Array.isArray(result)
+          ? result as Record<string, unknown>[]
+          : typeof result === 'object' && result !== null && 'entries' in result && Array.isArray(result.entries)
+            ? result.entries as Record<string, unknown>[]
+            : [];
+        setRows(nextRows);
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Unable to load admin data');
@@ -95,6 +129,69 @@ export default function AdminPortal() {
     }
   }
 
+  async function courierAvailability(id: string, availabilityStatus: 'OFFLINE' | 'AVAILABLE' | 'ON_DELIVERY') {
+    try {
+      await apiRequest(`/api/admin/couriers/${id}/status`, token, { method: 'PATCH', body: JSON.stringify({ availabilityStatus }) });
+      await loadTab(tab);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to update courier availability');
+    }
+  }
+
+  async function userStatus(id: string, isActive: boolean) {
+    try {
+      await apiRequest(`/api/admin/users/${id}/status`, token, { method: 'PATCH', body: JSON.stringify({ isActive }) });
+      await loadTab(tab);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to update user');
+    }
+  }
+
+  async function updatePrice(vendorId: string, service: string) {
+    const value = Number(priceValues[`${vendorId}:${service}`]);
+    if (!Number.isFinite(value) || value <= 0) {
+      setNotice('Enter a valid price in naira.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/admin/pricing/${vendorId}/${service}`, token, { method: 'PUT', body: JSON.stringify({ priceNaira: value }) });
+      setNotice('Vendor catalog price updated.');
+      await loadTab('vendors');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to update vendor pricing');
+    }
+  }
+
+  async function updateSetting(key: string) {
+    try {
+      const value: unknown = JSON.parse(settingValues[key] ?? '');
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Setting value must be a JSON object.');
+      await apiRequest(`/api/admin/settings/${encodeURIComponent(key)}`, token, { method: 'PUT', body: JSON.stringify({ value }) });
+      setNotice(`Setting "${key}" updated.`);
+      await loadTab('settings');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to update setting');
+    }
+  }
+
+  async function confirmRefund(orderId: string) {
+    const values = refundValues[orderId];
+    if (!values?.reference.trim() || values.reason.trim().length < 3) {
+      setNotice('Enter the provider refund reference and reason.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/operations/orders/${orderId}/refund`, token, {
+        method: 'POST',
+        body: JSON.stringify({ refundReference: values.reference.trim(), reason: values.reason.trim() }),
+      });
+      setNotice('Refund confirmation recorded.');
+      await loadTab('refunds');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to confirm refund');
+    }
+  }
+
   if (!token) {
     return (
       <main className="admin-login">
@@ -113,9 +210,9 @@ export default function AdminPortal() {
   return (
     <main className="admin-shell">
       <aside className="admin-sidebar">
-        <strong>laundry<span>map</span></strong>
+        <Brand className="admin-brand" />
         <nav>
-          {(['overview', 'users', 'vendors', 'couriers', 'orders', 'refunds', 'ledger', 'settings'] as const).map((item) => (
+          {(['overview', 'users', 'vendors', 'couriers', 'orders', 'refunds', 'ledger', 'settings', 'audit'] as const).map((item) => (
             <button key={item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>
           ))}
         </nav>
@@ -127,7 +224,7 @@ export default function AdminPortal() {
         {tab === 'overview' && overview && (
           <div className="admin-metrics">
             {overview.activeOrdersByStatus.map((item) => <article key={item.status}><small>{item.status}</small><strong>{item.count}</strong></article>)}
-            {overview.paymentVolume.map((item) => <article key={item.payment_status}><small>{item.payment_status}</small><strong>{item.count}</strong><em>₦{(Number(item.kobo) / 100).toLocaleString('en-NG')}</em></article>)}
+            {overview.paymentVolume.map((item) => <article key={item.payment_status}><small>{item.payment_status}</small><strong>{item.count}</strong><em>{formatKobo(item.kobo)}</em></article>)}
             {overview.vendorsByStatus.map((item) => <article key={item.approval_status}><small>Vendors · {item.approval_status}</small><strong>{item.count}</strong></article>)}
             {overview.courierActivity.map((item) => <article key={item.availability_status}><small>Couriers · {item.availability_status}</small><strong>{item.count}</strong></article>)}
             <article><small>Confirmed refunds</small><strong>{overview.confirmedRefunds}</strong></article>
@@ -143,15 +240,45 @@ export default function AdminPortal() {
                   ))}
                 </div>
                 {tab === 'vendors' && typeof row.id === 'string' && (
-                  <div className="admin-actions">
-                    <button onClick={() => vendorStatus(row.id as string, 'ACTIVE')}>Approve</button>
-                    <button onClick={() => vendorStatus(row.id as string, 'SUSPENDED')}>Suspend</button>
-                  </div>
+                  <>
+                    <div className="admin-actions">
+                      <button onClick={() => vendorStatus(row.id as string, 'ACTIVE')}>Approve / activate</button>
+                      <button onClick={() => vendorStatus(row.id as string, 'SUSPENDED')}>Suspend</button>
+                    </div>
+                    <div className="admin-pricing">
+                      {serviceOptions.map((service) => {
+                        const price = (row.services as { service: string; priceKobo: number }[] | undefined)?.find((item) => item.service === service.id)?.priceKobo;
+                        const inputKey = `${row.id}:${service.id}`;
+                        return <label key={service.id}>{service.label}<span>₦</span><input aria-label={`${service.label} price in naira`} inputMode="decimal" type="number" min="0.01" step="0.01" placeholder={price == null ? 'No catalog price' : String(price / 100)} value={priceValues[inputKey] ?? ''} onChange={(event) => setPriceValues((current) => ({ ...current, [inputKey]: event.target.value }))} /><button onClick={() => updatePrice(row.id as string, service.id)}>Save</button></label>;
+                      })}
+                    </div>
+                  </>
                 )}
                 {tab === 'couriers' && typeof row.id === 'string' && (
                   <div className="admin-actions">
                     <button onClick={() => courierStatus(row.id as string, 'VERIFIED')}>Verify</button>
                     <button onClick={() => courierStatus(row.id as string, 'SUSPENDED')}>Suspend</button>
+                    <button onClick={() => courierAvailability(row.id as string, row.availability_status === 'AVAILABLE' ? 'OFFLINE' : 'AVAILABLE')}>
+                      {row.availability_status === 'AVAILABLE' ? 'Set offline' : 'Set available'}
+                    </button>
+                  </div>
+                )}
+                {tab === 'users' && typeof row.id === 'string' && typeof row.is_active === 'boolean' && (
+                  <div className="admin-actions">
+                    <button onClick={() => userStatus(row.id as string, !row.is_active)}>{row.is_active ? 'Suspend account' : 'Activate account'}</button>
+                  </div>
+                )}
+                {tab === 'settings' && typeof row.key === 'string' && (
+                  <div className="admin-setting-editor">
+                    <label>JSON object value<textarea aria-label={`${row.key} setting value`} value={settingValues[row.key] ?? JSON.stringify(row.value ?? {}, null, 2)} onChange={(event) => setSettingValues((current) => ({ ...current, [row.key as string]: event.target.value }))} rows={5} /></label>
+                    <button onClick={() => updateSetting(row.key as string)}>Save setting</button>
+                  </div>
+                )}
+                {tab === 'refunds' && row.payment_reconciliation_required === true && typeof row.order_id === 'string' && (
+                  <div className="admin-refund-editor">
+                    <label>Provider refund reference<input value={refundValues[row.order_id]?.reference ?? ''} onChange={(event) => setRefundValues((current) => ({ ...current, [row.order_id as string]: { reference: event.target.value, reason: current[row.order_id as string]?.reason ?? '' } }))} /></label>
+                    <label>Reason<input value={refundValues[row.order_id]?.reason ?? ''} onChange={(event) => setRefundValues((current) => ({ ...current, [row.order_id as string]: { reference: current[row.order_id as string]?.reference ?? '', reason: event.target.value } }))} /></label>
+                    <button onClick={() => confirmRefund(row.order_id as string)}>Record completed refund</button>
                   </div>
                 )}
               </article>

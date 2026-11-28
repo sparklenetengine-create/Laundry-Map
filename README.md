@@ -29,9 +29,10 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 
 ## Capabilities
 
-- Customer, vendor, and courier workspaces in one responsive PWA.
+- Customer, vendor, courier, and administrator workspaces in one responsive PWA (`/customer`, `/vendor`, `/courier`, and `/admin`).
 - Wash & Fold, Dry Cleaning, and Ironing services with vendor-specific catalog pricing.
 - Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
+- Interactive zone-focused map for Karu, Mararaba, Nyanya, Nasarawa, and Abuja, with live vendor prices and subscribed courier locations.
 - Transactional order creation, status history, server-calculated commission, and row-locked state transitions.
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
@@ -84,7 +85,7 @@ The API owns validation, pricing, authorization, order transitions, and payment 
 1. A customer selects a vendor and services in the PWA.
 2. The API validates the request, reads prices from that vendor's catalog, and creates the order and item rows in one database transaction.
 3. The customer chooses Paystack or Flutterwave and is redirected to the selected provider. A browser redirect alone does not mark the order paid.
-4. The provider webhook signature and unique event ID are checked; reference, amount, and NGN currency are verified before payment and order state are updated transactionally.
+4. Signed provider webhooks and server-side callback verification are checked against the provider and reconciled with the exact reference, amount, and NGN currency before payment/order state changes transactionally.
 5. The vendor receives a real-time paid-order event and has two minutes to accept. An API worker expires overdue, unaccepted paid orders and flags them for operations reconciliation.
 6. A courier claims an eligible dispatch. The same courier handles pickup and return; authenticated status and location events are sent to authorized order subscribers.
 7. The courier completes delivery only after validating the customer's six-digit code.
@@ -129,7 +130,7 @@ State transitions are checked in application code and performed under `SELECT ..
 │   ├── db/                 # Initial schema and pilot seed data
 │   └── src/                # Auth, API, orders, lifecycle, provisioning CLI
 ├── frontend/
-│   ├── app/                # Customer, vendor, courier PWA
+│   ├── app/                # Customer, vendor, courier, and admin PWA routes
 │   └── public/             # Manifest, icons, service worker
 ├── docker-compose.yml      # Development and production profiles
 ├── package.json            # npm workspace scripts
@@ -213,13 +214,14 @@ Do not commit `.env` files, production keys, credentials, or customer data. Exam
 - Browse nearby laundromats and current service pricing.
 - Select Wash & Fold, Dry Cleaning, or Ironing.
 - Enter pickup and delivery addresses; location coordinates are requested only after tapping **Use my location**.
-- Pay through Paystack and follow payment state, order history, courier location, and the delivery code.
+- Pay through Paystack or Flutterwave and follow payment state, order history, courier location, and the delivery code. Redirect parameters trigger server-side provider verification; only verified provider responses and webhooks can update payment state.
 
 ### Vendor
 
 - Sign in with an operations-provisioned vendor account.
 - Receive a paid order with a server-issued two-minute acceptance deadline and an audio alert.
 - Accept the order, move it through processing, and mark it ready for delivery.
+- Inspect the vendor's current catalog prices in the vendor workspace.
 
 ### Courier
 
@@ -238,14 +240,14 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET /health` | Public | Canonical Render health response: `{"status":"ok"}` |
 | `GET /health/ready` | Public | PostgreSQL and Redis readiness |
 | `POST /api/auth/register` | Public | Register a customer |
-| `POST /api/auth/login` | Public | Authenticate a customer, vendor, or courier |
+| `POST /api/auth/login` | Public | Authenticate a customer, vendor, courier, or administrator |
 | `GET /api/vendors?latitude=...&longitude=...` | Public | Find nearby active vendors and services |
 | `POST /api/orders` | Customer JWT | Create order with server-side catalog pricing |
 | `GET /api/orders` | Customer JWT | List customer's orders and timeline |
 | `GET /api/orders/:id` | Participant JWT | Read an order visible to the caller |
 | `PATCH /api/orders/:id/status` | Participant JWT | Request a role-authorized lifecycle transition; customer cancellation is limited to before pickup |
 | `POST /api/payments/initialize` | Customer JWT | Initialize Paystack or Flutterwave checkout with `{ "orderId": "...", "provider": "PAYSTACK" }` or `FLUTTERWAVE` |
-| `GET /api/payments/verify/:reference` | Customer JWT | Server-verify a Paystack charge by reference and reconcile it against the exact order amount and NGN currency |
+| `GET /api/payments/verify/:reference` | Customer JWT | Server-verify a Paystack charge by reference or a Flutterwave transaction with `?transaction_id=...`, then reconcile exact amount and NGN currency |
 | `POST /api/payments/paystack/webhook` | Paystack signature | Verify and confirm a Paystack payment |
 | `POST /api/payments/flutterwave/webhook` | Flutterwave hash | Verify and confirm a Flutterwave payment |
 | `POST /api/operations/orders/:id/refund` | Admin JWT | Record a provider refund already completed by operations; accepts `refundReference` and `reason`, updates lifecycle state transactionally, and writes an audit event |
@@ -257,6 +259,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET/PUT /api/admin/settings`, `/api/admin/settings/:key` | Admin JWT | Manage platform settings and the Karu-Mararaba corridor |
 | `PUT /api/admin/pricing/:vendorId/:service` | Admin JWT | Update vendor catalog pricing in whole NGN; the API converts and stores integer kobo |
 | `GET /api/vendor/orders` | Vendor JWT | List paid vendor orders |
+| `GET /api/vendor/catalog` | Vendor JWT | Inspect the signed-in vendor's catalog and integer-kobo prices |
 | `POST /api/vendor/orders/:id/accept` | Vendor JWT | Accept within the response window |
 | `GET /api/courier/jobs` | Courier JWT | List eligible and assigned jobs |
 | `POST /api/courier/jobs/:id/accept` | Courier JWT | Claim an available dispatch |
@@ -354,14 +357,14 @@ Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. 
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-25` · **Runtime:** Node.js 22 · **Environment:** Local Codespace shell without a local PostgreSQL/PostGIS or Redis service; Docker CLI unavailable.
+**Verification timestamp:** `2026-11-28` · **Runtime:** Node.js 22.23.5 · **Environment:** Local Codespace; database-backed integration suites were not run.
 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
-| Unit/API/frontend tests | **24 passed, 2 skipped** | `npm test`; backend unit/API suites plus database/lifecycle skips and frontend 5/5. |
-| Dedicated lifecycle suite | **Clean skip** | `npm run test:lifecycle`; PostgreSQL/PostGIS/Redis unavailable locally. It runs automatically in CI with service containers. |
-| Instrumented coverage | **48.25% lines / 75.50% branches / 53.82% functions** | `npm run test:coverage`; 22 passed, 1 service-backed integration test skipped |
+| Unit/API/frontend tests | **31 passed, 2 skipped** | `npm test`; backend 25 passed, frontend 6 passed, and 2 opt-in integration suites skipped. |
+| Dedicated lifecycle suite | **Not run** | Requires `RUN_INTEGRATION_TESTS=true` and PostgreSQL/PostGIS/Redis. CI runs database-backed suites with service containers. |
+| Instrumented coverage | **43.77% lines / 74.38% branches / 51.37% functions** | `npm run test:coverage`; 31 passed, 2 opt-in integration suites skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
 | PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
 | Redis adapter integration | **Not run** | Redis service unavailable locally |
@@ -406,9 +409,8 @@ The seeded `.example` vendor accounts populate the local directory only; they ar
 Import the repository, set **Root Directory** to `frontend`, and deploy with the checked-in `frontend/vercel.json`. Configure:
 
 - `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`
-- `NEXT_PUBLIC_SOCKET_URL=https://api.laundrymap.ng`
 
-The public values are build-time variables. Redeploy the frontend after changing them.
+The API origin is used for both REST and authenticated Socket.IO connections. This public value is a build-time variable; redeploy the frontend after changing it.
 
 ### Render backend
 

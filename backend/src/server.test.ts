@@ -66,6 +66,19 @@ test('authenticated order creation rejects invalid payloads before database acce
   assert.equal((await response.json()).error, 'Invalid order');
 });
 
+test('vendor catalog and payment verification routes enforce account roles', async () => {
+  const vendorCatalog = await fetch(`${apiUrl}/api/vendor/catalog`, {
+    headers: { Authorization: `Bearer ${customerToken}` },
+  });
+  assert.equal(vendorCatalog.status, 403);
+
+  const adminToken = jwt.sign({ role: 'ADMIN' }, testSecret, { subject: '7d9d3e51-0912-45ab-8c6a-c41c9e431173', expiresIn: '5m' });
+  const adminPaymentVerification = await fetch(`${apiUrl}/api/payments/verify/lm_test_reference`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(adminPaymentVerification.status, 403);
+});
+
 test('refund confirmation requires an authenticated operations account', async () => {
   const unauthenticated = await fetch(`${apiUrl}/api/operations/orders/not-a-uuid/refund`, {
     method: 'POST',

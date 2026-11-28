@@ -2,9 +2,10 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowUpRight, WashingMachine } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
+import Brand from '../components/Brand';
 
-const API = process.env.NEXT_PUBLIC_API_URL!;
+const API = process.env.NEXT_PUBLIC_API_URL ?? '';
 
 export default function AuthPage() {
   const router = useRouter();
@@ -16,6 +17,11 @@ export default function AuthPage() {
     event.preventDefault();
     setBusy(true);
     setNotice('');
+    if (!API) {
+      setNotice('NEXT_PUBLIC_API_URL is not configured.');
+      setBusy(false);
+      return;
+    }
     const fields = new FormData(event.currentTarget);
     const body = mode === 'register'
       ? { fullName: fields.get('name'), email: fields.get('email'), phone: fields.get('phone'), password: fields.get('password') }
@@ -41,7 +47,7 @@ export default function AuthPage() {
 
   return (
     <main className="auth-route">
-      <a className="brand" href="/" aria-label="Laundry Map home"><span className="brand-mark"><WashingMachine size={19} /></span><span>laundry<span className="brand-light">map</span></span></a>
+      <Brand />
       <section className="auth-route-card">
         <span className="eyebrow">YOUR ACCOUNT</span>
         <h1>{mode === 'login' ? 'Welcome back.' : 'Let’s get started.'}</h1>
@@ -59,7 +65,7 @@ export default function AuthPage() {
         </button>
         <p className="auth-route-partner">Partner accounts are provisioned by Laundry Map operations.</p>
       </section>
-      <a className="auth-route-back" href="/">Explore the Laundry Map demo</a>
+      <a className="auth-route-back" href="/">Back to Laundry Map</a>
     </main>
   );
 }

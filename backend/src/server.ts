@@ -522,43 +522,60 @@ app.get(['/api/payments/verify/:reference', '/api/transaction/verify/:reference'
   if (req.user?.role !== 'CUSTOMER') return res.status(403).json({ error: 'Customer account required' });
   const reference = String(req.params.reference);
   if (!/^lm_[A-Za-z0-9_-]{1,200}$/.test(reference)) return res.status(400).json({ error: 'Invalid payment reference' });
-  const secret = process.env.PAYSTACK_SECRET_KEY;
-  if (!secret) return res.status(503).json({ error: 'Paystack is not configured' });
-  const payment = await pool.query<{ order_id: string }>(
-    `SELECT order_id FROM payments
-     WHERE provider = 'PAYSTACK' AND provider_reference = $1 AND order_id IN
+  const payment = await pool.query<{ order_id: string; provider: 'PAYSTACK' | 'FLUTTERWAVE' }>(
+    `SELECT provider, order_id FROM payments
+     WHERE provider_reference = $1 AND order_id IN
        (SELECT id FROM orders WHERE customer_id = $2)`,
     [reference, req.user.id],
   );
   if (!payment.rows[0]) return res.status(404).json({ error: 'Payment reference not found' });
+  const provider = payment.rows[0].provider;
+  const secret = provider === 'PAYSTACK' ? process.env.PAYSTACK_SECRET_KEY : process.env.FLUTTERWAVE_SECRET_KEY;
+  if (!secret) return res.status(503).json({ error: `${provider === 'PAYSTACK' ? 'Paystack' : 'Flutterwave'} is not configured` });
   let response: globalThis.Response;
-  let verification: { status?: boolean; data?: { status?: string; amount?: number; currency?: string; reference?: string; id?: number } };
+  let verification: { status?: boolean | string; data?: { status?: string; amount?: number | string; currency?: string; reference?: string; tx_ref?: string; id?: number | string } };
   try {
-    response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-      headers: { Authorization: `Bearer ${secret}` },
-      signal: AbortSignal.timeout(10_000),
-    });
+    if (provider === 'PAYSTACK') {
+      response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+        headers: { Authorization: `Bearer ${secret}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } else {
+      const transactionId = typeof req.query.transaction_id === 'string' ? req.query.transaction_id : '';
+      if (!/^\d+$/.test(transactionId)) return res.status(400).json({ error: 'Flutterwave transaction_id is required for server verification' });
+      response = await fetch(`https://api.flutterwave.com/v3/transactions/${encodeURIComponent(transactionId)}/verify`, {
+        headers: { Authorization: `Bearer ${secret}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+    }
     verification = await response.json() as typeof verification;
   } catch {
     return res.status(502).json({ error: 'Unable to verify payment' });
   }
   const data = verification.data;
-  if (!response.ok || verification.status !== true || data?.status !== 'success') {
+  const verified = provider === 'PAYSTACK'
+    ? verification.status === true && data?.status === 'success' && data.reference === reference
+    : verification.status === 'success' && data?.status === 'successful' && data.tx_ref === reference;
+  if (!response.ok || !verified || !data) {
     return res.status(409).json({ status: 'failed', reference });
   }
-  const rawBody = Buffer.from(JSON.stringify({
-    event: 'charge.success',
-    data: {
-      id: data.id ?? `verification-${reference}`,
-      reference,
-      amount: data.amount,
-      currency: data.currency,
-      status: data.status,
-    },
-  }));
-  const event = parsePaymentEvent('PAYSTACK', rawBody);
-  if (!event) return res.status(400).json({ error: 'Invalid Paystack verification response' });
-  const processed = await processPaymentEvent('PAYSTACK', event, rawBody);
+  const providerId = `verification-${provider.toLowerCase()}-${String(data.id ?? reference)}`;
+  const rawBody = Buffer.from(JSON.stringify(provider === 'PAYSTACK'
+    ? { event: 'charge.success', data: { id: providerId, reference, amount: data.amount, currency: data.currency, status: data.status } }
+    : { type: 'charge.completed', data: { id: providerId, tx_ref: reference, amount: data.amount, currency: data.currency, status: data.status } }));
+  const event = parsePaymentEvent(provider, rawBody);
+  if (!event) return res.status(400).json({ error: `Invalid ${provider} verification response` });
+  const processed = await processPaymentEvent(provider, event, rawBody);
+  if (processed.result === 'confirmed' && processed.orderId && processed.customerId && processed.vendorUserId) {
+    const order = await getOrderForActor(processed.orderId, processed.customerId, 'CUSTOMER');
+    io.to(`user:${processed.customerId}`).emit('order:status', { id: processed.orderId, paymentStatus: 'PAID' });
+    io.to(`user:${processed.vendorUserId}`).emit('order:created', order);
+  } else if (processed.result === 'reconciliation_required' && processed.orderId && processed.customerId) {
+    io.to(`user:${processed.customerId}`).emit('order:status', {
+      id: processed.orderId,
+      paymentReconciliationRequired: true,
+    });
+  }
   return res.json({
     status: processed.result,
     reference,
@@ -625,6 +642,22 @@ app.patch('/api/orders/:id/status', authenticate, asyncHandler(async (req: Authe
 app.get('/api/vendor/orders', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
   res.json(await listVendorOrders(req.user.id));
+}));
+
+app.get('/api/vendor/catalog', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
+  const result = await pool.query<{ id: string; business_name: string; service: string; price_kobo: string }>(
+    `SELECT v.id, v.business_name, p.service, p.price_kobo
+     FROM vendors v JOIN vendor_service_prices p ON p.vendor_id = v.id
+     WHERE v.user_id = $1 ORDER BY p.service`,
+    [req.user.id],
+  );
+  if (!result.rows.length) return res.status(404).json({ error: 'Vendor catalog not found' });
+  res.json({
+    id: result.rows[0].id,
+    business_name: result.rows[0].business_name,
+    services: result.rows.map(({ service, price_kobo }) => ({ service, priceKobo: Number(price_kobo) })),
+  });
 }));
 
 app.post('/api/vendor/orders/:id/accept', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
