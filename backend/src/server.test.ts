@@ -109,6 +109,31 @@ test('ledger balance endpoints enforce persona authorization', async () => {
   assert.equal(courierAsAdmin.status, 403);
 });
 
+test('preflight permits the deployed frontend origin and pending partners cannot use APIs', async () => {
+  const preflight = await fetch(`${apiUrl}/api/auth/register`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://laundry-map-alpha.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type',
+    },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://laundry-map-alpha.vercel.app');
+  assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/);
+
+  const pendingVendorToken = jwt.sign(
+    { role: 'VENDOR', registrationPending: true },
+    testSecret,
+    { subject: '7d9d3e51-0912-45ab-8c6a-c41c9e431174', expiresIn: '5m' },
+  );
+  const pendingRequest = await fetch(`${apiUrl}/api/vendor/catalog`, {
+    headers: { Authorization: `Bearer ${pendingVendorToken}` },
+  });
+  assert.equal(pendingRequest.status, 403);
+  assert.deepEqual(await pendingRequest.json(), { error: 'Partner account is awaiting approval' });
+});
+
 test('all admin and operations routes reject unauthenticated and non-admin callers', async () => {
   const adminRoutes: { method: string; path: string }[] = [
     { method: 'GET', path: '/api/admin/overview' },

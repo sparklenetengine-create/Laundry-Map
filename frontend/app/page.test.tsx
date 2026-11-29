@@ -7,6 +7,7 @@ import VendorPortal from './vendor/page.js';
 import CourierPortal from './courier/page.js';
 import AdminPortal from './ops-admin/AdminPortal.js';
 import { metadata as operationsAdminMetadata } from './ops-admin/layout.js';
+import { resolveApiBaseUrl } from './api-client.js';
 
 test('customer home renders the pilot service catalog and persona navigation', () => {
   const markup = renderToStaticMarkup(createElement(Home));
@@ -28,7 +29,11 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /ORDER PREVIEW/);
   assert.match(markup, /href="\/auth"/);
   assert.doesNotMatch(markup, /Explore the demo|Karu Fresh Fold|DEMO DIRECTORY/);
-  assert.doesNotMatch(markup, /href="\/(?:ops-admin|admin)(?:\/|")/);
+  assert.match(markup, /Menu \/ Account/);
+  assert.match(markup, /Customer Portal/);
+  assert.match(markup, /Vendor Partner Portal/);
+  assert.match(markup, /Courier Portal/);
+  assert.doesNotMatch(markup, /href="\/(?:ops-admin|admin)(?:\/|")|>Admin</);
 });
 
 test('vendor and courier routes open their role-gated workspaces', () => {
@@ -41,7 +46,7 @@ test('vendor and courier routes open their role-gated workspaces', () => {
   assert.doesNotMatch(vendorMarkup, /New to Laundry Map\? Create an account/);
   assert.match(courierMarkup, /Routes ready to run/);
   assert.match(courierMarkup, /Partner and courier accounts are verified/);
-  assert.doesNotMatch(vendorMarkup + courierMarkup, /href="\/(?:ops-admin|admin)(?:\/|")/);
+  assert.doesNotMatch(vendorMarkup + courierMarkup, /href="\/(?:ops-admin|admin)(?:\/|")|>Admin</);
 });
 
 test('admin controls stay hidden until an administrator token is verified', () => {
@@ -53,4 +58,11 @@ test('admin controls stay hidden until an administrator token is verified', () =
 
 test('operations admin routes are excluded from search indexing', () => {
   assert.deepEqual(operationsAdminMetadata.robots, { index: false, follow: false });
+});
+
+test('API origin resolution trims trailing slashes and rejects unsafe production origins', () => {
+  assert.equal(resolveApiBaseUrl(' https://api.laundrymap.ng/// ', true), 'https://api.laundrymap.ng');
+  assert.equal(resolveApiBaseUrl('http://localhost:4000/', false), 'http://localhost:4000');
+  assert.throws(() => resolveApiBaseUrl('http://api.laundrymap.ng', true), /HTTPS API origin/);
+  assert.throws(() => resolveApiBaseUrl('https://api.laundrymap.ng/v1', true), /HTTPS API origin/);
 });

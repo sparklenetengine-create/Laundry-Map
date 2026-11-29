@@ -169,11 +169,12 @@ if (!enabled) {
     customerToken = customerRegister.payload.token;
 
     const vendorRegister = await api<{ user: { id: string } }>(
-      '/api/auth/register/vendor',
+      '/api/auth/register',
       undefined,
       { method: 'POST', body: JSON.stringify({
         fullName: 'Lifecycle Vendor', email: `${prefix}-vendor@example.test`,
         phone: `+234${String(Date.now()).slice(-10)}21`, password: 'Lifecycle-Vendor-Password-123',
+        role: 'VENDOR',
         businessName: 'Karu Lifecycle Laundry', businessAddress: 'Karu Central',
         latitude: 9.0095, longitude: 7.5624,
       }) },
@@ -183,11 +184,12 @@ if (!enabled) {
     userIds.push(vendorUserId);
 
     const courierRegister = await api<{ user: { id: string } }>(
-      '/api/auth/register/courier',
+      '/api/auth/register',
       undefined,
       { method: 'POST', body: JSON.stringify({
         fullName: 'Lifecycle Courier', email: `${prefix}-courier@example.test`,
         phone: `+234${String(Date.now()).slice(-10)}22`, password: 'Lifecycle-Courier-Password-123',
+        role: 'COURIER', vehicleType: 'Motorcycle', serviceZone: 'Karu',
       }) },
     );
     assert.equal(courierRegister.status, 202);
@@ -204,6 +206,11 @@ if (!enabled) {
 
     const courierRow = await pool.query<{ id: string }>('SELECT id FROM couriers WHERE user_id = $1', [courierUserId]);
     courierId = courierRow.rows[0].id;
+    const courierDetails = await pool.query<{ vehicle_type: string; service_zone: string }>(
+      'SELECT vehicle_type, service_zone FROM couriers WHERE id = $1',
+      [courierId],
+    );
+    assert.deepEqual(courierDetails.rows[0], { vehicle_type: 'Motorcycle', service_zone: 'Karu' });
 
     assert.equal((await api(`/api/admin/vendors/${vendorId}/status`, adminToken, { method: 'PATCH', body: JSON.stringify({ approvalStatus: 'ACTIVE' }) })).status, 200);
     assert.equal((await api(`/api/admin/couriers/${courierId}/status`, adminToken, { method: 'PATCH', body: JSON.stringify({ verificationStatus: 'VERIFIED' }) })).status, 200);

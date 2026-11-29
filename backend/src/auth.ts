@@ -24,7 +24,16 @@ const partnerRegistrationSchema = z.object({
   businessAddress: z.string().trim().min(5).max(500).optional(),
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
+  vehicleType: z.string().trim().min(2).max(60).optional(),
+  serviceZone: z.enum(['Karu', 'Mararaba', 'Nyanya', 'Nasarawa', 'Abuja']).optional(),
 });
+
+function registrationToken(user: { id: string; role: string }, secret: string, expiresIn: string) {
+  return jwt.sign({ role: user.role, registrationPending: user.role !== 'CUSTOMER' }, secret, {
+    subject: user.id,
+    expiresIn: expiresIn as jwt.SignOptions['expiresIn'],
+  });
+}
 
 export async function registerCustomer(input: unknown, secret: string, expiresIn: string) {
   const data = registrationSchema.parse(input);
@@ -36,7 +45,7 @@ export async function registerCustomer(input: unknown, secret: string, expiresIn
     [data.fullName, data.email, data.phone, passwordHash],
   );
   const user = result.rows[0];
-  return { user, token: jwt.sign({ role: user.role }, secret, { subject: user.id, expiresIn: expiresIn as jwt.SignOptions['expiresIn'] }) };
+  return { user, token: registrationToken(user, secret, expiresIn) };
 }
 
 export async function login(input: unknown, secret: string, expiresIn: string) {
@@ -88,7 +97,8 @@ export async function registerVendor(input: unknown, secret: string, expiresIn: 
       [user.id, data.businessName, data.businessAddress, data.longitude, data.latitude],
     );
     await client.query('COMMIT');
-    return { user: { ...user, approvalStatus: 'PENDING_APPROVAL' }, token: null };
+    const profile = { ...user, approvalStatus: 'PENDING_APPROVAL' };
+    return { user: profile, token: registrationToken(user, secret, expiresIn) };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -99,6 +109,7 @@ export async function registerVendor(input: unknown, secret: string, expiresIn: 
 
 export async function registerCourier(input: unknown, secret: string, expiresIn: string) {
   const data = partnerRegistrationSchema.parse(input);
+  if (!data.vehicleType || !data.serviceZone) throw new Error('COURIER_DETAILS_REQUIRED');
   const passwordHash = await bcrypt.hash(data.password, 12);
   const client = await pool.connect();
   try {
@@ -111,12 +122,13 @@ export async function registerCourier(input: unknown, secret: string, expiresIn:
     );
     const user = created.rows[0];
     await client.query(
-      `INSERT INTO couriers (user_id, verification_status, availability_status)
-       VALUES ($1, 'PENDING_APPROVAL', 'OFFLINE')`,
-      [user.id],
+      `INSERT INTO couriers (user_id, verification_status, availability_status, vehicle_type, service_zone)
+       VALUES ($1, 'PENDING_APPROVAL', 'OFFLINE', $2, $3)`,
+      [user.id, data.vehicleType, data.serviceZone],
     );
     await client.query('COMMIT');
-    return { user: { ...user, verificationStatus: 'PENDING_APPROVAL' }, token: null };
+    const profile = { ...user, verificationStatus: 'PENDING_APPROVAL', vehicleType: data.vehicleType, serviceZone: data.serviceZone };
+    return { user: profile, token: registrationToken(user, secret, expiresIn) };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

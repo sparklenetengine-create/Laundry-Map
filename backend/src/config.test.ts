@@ -48,7 +48,7 @@ test('requires HTTPS origins and a trusted proxy setting in production', () => {
 
 test('accepts a valid production origin and normalizes proxy hop counts', () => {
   const config = validateRuntimeEnvironment(validProductionEnvironment);
-  assert.deepEqual(config.WEB_ORIGIN, ['https://laundry.example.com']);
+  assert.deepEqual(config.WEB_ORIGIN, ['https://laundry.example.com', 'https://laundry-map-alpha.vercel.app']);
   assert.equal(config.NEXT_PUBLIC_API_URL, 'https://api.laundry.example.com');
   assert.equal(config.TRUST_PROXY, 1);
   assert.deepEqual(config.socketTransports, ['websocket', 'polling']);
@@ -63,5 +63,6 @@ test('accepts CORS_ORIGIN and merges it with WEB_ORIGIN aliases', () => {
     'https://laundrymap.ng',
     'https://www.laundrymap.ng',
     'https://laundry.example.com',
+    'https://laundry-map-alpha.vercel.app',
   ]);
 });

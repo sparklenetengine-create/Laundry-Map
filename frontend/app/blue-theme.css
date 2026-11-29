@@ -458,3 +458,206 @@ body,
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.topbar {
+  position: relative;
+  z-index: 50;
+  min-width: 0;
+  gap: 12px;
+}
+
+.topbar > .brand {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.topbar-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.corridor-selector {
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+.corridor-selector select {
+  min-width: 0;
+  max-width: 92px;
+  border: 0;
+  background: transparent;
+  color: #172554;
+  font: 600 11px var(--sans);
+}
+
+.menu-toggle {
+  flex: 0 0 auto;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1e40af;
+  font: 600 11px var(--sans);
+  white-space: nowrap;
+}
+
+.menu-dropdown {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 50;
+  display: grid;
+  width: min(280px, calc(100vw - 32px));
+  padding: 7px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 16px 38px #17255426;
+}
+
+.menu-dropdown[hidden] {
+  display: none;
+}
+
+.menu-dropdown a,
+.menu-dropdown button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 11px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #172554;
+  font: 500 12px var(--sans);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.menu-dropdown a:hover,
+.menu-dropdown button:hover {
+  background: #eff6ff;
+}
+
+.menu-account-summary {
+  display: grid;
+  gap: 7px;
+  padding: 11px;
+  border-bottom: 1px solid #dbeafe;
+}
+
+.menu-account-summary strong {
+  overflow: hidden;
+  color: #172554;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+.menu-role-badge {
+  width: max-content;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1e40af;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.auth-role-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border-radius: 7px;
+  background: #eff6ff;
+}
+
+.auth-role-tabs button {
+  min-width: 0;
+  padding: 9px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  font: 600 10px var(--sans);
+  cursor: pointer;
+}
+
+.auth-role-tabs button.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 3px #1725541a;
+}
+
+.auth-form select {
+  height: 38px;
+  border: 1px solid #bfdbfe;
+  background: #ffffff;
+  padding: 0 10px;
+  color: #172554;
+  font: 11px var(--sans);
+}
+
+@media (max-width: 430px) {
+  .topbar {
+    gap: 7px;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .topbar .brand {
+    gap: 6px;
+    font-size: 14px;
+  }
+
+  .topbar .brand-mark {
+    width: 29px;
+    height: 29px;
+  }
+
+  .corridor-selector {
+    gap: 4px;
+    padding: 7px 6px;
+  }
+
+  .corridor-selector select {
+    max-width: 72px;
+    font-size: 10px;
+  }
+
+  .menu-toggle {
+    min-height: 35px;
+    padding: 0 8px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 360px) {
+  .topbar .brand {
+    font-size: 12px;
+  }
+
+  .corridor-selector select {
+    max-width: 62px;
+  }
+
+  .menu-toggle {
+    padding: 0 6px;
+    font-size: 9px;
+  }
+}

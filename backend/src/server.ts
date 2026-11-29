@@ -50,7 +50,7 @@ interface AuthenticatedRequest<
   ReqBody = any,
   ReqQuery = ParsedQs,
 > extends Request<P, ResBody, ReqBody, ReqQuery> {
-  user?: { id: string; role: 'CUSTOMER' | 'VENDOR' | 'COURIER' | 'ADMIN' };
+  user?: { id: string; role: 'CUSTOMER' | 'VENDOR' | 'COURIER' | 'ADMIN'; registrationPending?: boolean };
 };
 
 
@@ -58,14 +58,20 @@ function verifyToken(token: string) {
   const payload = jwt.verify(token, jwtSecret as string) as JwtPayload;
   if (typeof payload.sub !== 'string' || typeof payload.role !== 'string') throw new Error('Invalid token');
   if (!['CUSTOMER', 'VENDOR', 'COURIER', 'ADMIN'].includes(payload.role)) throw new Error('Invalid role');
-  return { id: payload.sub, role: payload.role as AuthenticatedRequest['user'] extends infer U ? U extends { role: infer R } ? R : never : never };
+  return {
+    id: payload.sub,
+    role: payload.role as AuthenticatedRequest['user'] extends infer U ? U extends { role: infer R } ? R : never : never,
+    registrationPending: payload.registrationPending === true,
+  };
 }
 
 io.use((socket, next) => {
   try {
     const token = socket.handshake.auth.token;
     if (typeof token !== 'string') return next(new Error('Authentication required'));
-    socket.data.user = verifyToken(token);
+    const user = verifyToken(token);
+    if (user.registrationPending) return next(new Error('Partner account is awaiting approval'));
+    socket.data.user = user;
     next();
   } catch {
     next(new Error('Invalid authentication token'));
@@ -141,6 +147,7 @@ function authenticate(req: AuthenticatedRequest, res: Response, next: NextFuncti
     const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : cookieToken;
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     req.user = verifyToken(decodeURIComponent(token));
+    if (req.user.registrationPending) return res.status(403).json({ error: 'Partner account is awaiting approval' });
     next();
   } catch {
     res.status(401).json({ error: 'Invalid authentication token' });
@@ -189,10 +196,19 @@ app.get('/health/ready', asyncHandler(async (_req, res) => {
 
 app.post('/api/auth/register', asyncHandler(async (req, res) => {
   try {
-    const result = await registerCustomer(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m');
-    return res.status(201).json(result);
+    const requestedRole = z.enum(['CUSTOMER', 'VENDOR', 'COURIER']).safeParse(req.body?.role ?? 'CUSTOMER');
+    if (!requestedRole.success) return res.status(400).json({ error: 'Select a customer, vendor, or courier account type' });
+    const expiresIn = process.env.JWT_EXPIRES_IN ?? '15m';
+    const result = requestedRole.data === 'CUSTOMER'
+      ? await registerCustomer(req.body, jwtSecret as string, expiresIn)
+      : requestedRole.data === 'VENDOR'
+        ? await registerVendor(req.body, jwtSecret as string, expiresIn)
+        : await registerCourier(req.body, jwtSecret as string, expiresIn);
+    return res.status(requestedRole.data === 'CUSTOMER' ? 201 : 202).json(result);
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid registration', details: error.flatten() });
+    if (error instanceof Error && error.message === 'VENDOR_DETAILS_REQUIRED') return res.status(400).json({ error: 'Vendor business name, address, and corridor location are required' });
+    if (error instanceof Error && error.message === 'COURIER_DETAILS_REQUIRED') return res.status(400).json({ error: 'Courier vehicle type and service zone are required' });
     if (error instanceof Error && 'code' in error && error.code === '23505') return res.status(409).json({ error: 'Email or phone already registered' });
     throw error;
   }
@@ -214,6 +230,7 @@ app.post('/api/auth/register/courier', asyncHandler(async (req, res) => {
     return res.status(202).json(await registerCourier(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m'));
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid courier registration', details: error.flatten() });
+    if (error instanceof Error && error.message === 'COURIER_DETAILS_REQUIRED') return res.status(400).json({ error: 'Courier vehicle type and service zone are required' });
     if (error instanceof Error && 'code' in error && error.code === '23505') return res.status(409).json({ error: 'Email or phone already registered' });
     throw error;
   }

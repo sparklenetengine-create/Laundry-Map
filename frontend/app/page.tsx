@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { ArrowDownRight, ArrowUpRight, Check, Clock3, LocateFixed, LogIn, LogOut, MapPin, PackageCheck, Shirt, Sparkles, Truck, WashingMachine } from 'lucide-react';
 import Brand from './components/Brand';
+import { fetchApi, getApiBaseUrl } from './api-client';
+import { corridorZones } from './corridor';
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? '';
 const serviceLabels: Record<string, string> = { WASH_AND_FOLD: 'Wash & fold', DRY_CLEANING: 'Dry cleaning', IRONING: 'Ironing' };
 const statusLabels: Record<string, string> = {
   CREATED: 'Order received', DRIVER_ASSIGNED_FOR_PICKUP: 'Courier heading to you', PICKED_UP: 'Picked up',
@@ -28,22 +29,14 @@ const services = [
   { id: 'IRONING', title: 'Ironing', detail: 'Pressed, polished, ready to wear.', icon: Shirt },
 ] as const;
 type Persona = 'customer' | 'vendor' | 'courier';
+type PortalUser = { full_name: string; role: string; approvalStatus?: string; verificationStatus?: string };
 type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; services: { service: string; priceKobo: number }[] };
 type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number | string; delivery_fee_kobo?: number | string; total_kobo?: number | string; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
 type Catalog = { business_name: string; services: { service: string; priceKobo: number }[] };
 type Point = { latitude: number; longitude: number };
-const zones: { name: string; point: Point }[] = [
-  { name: 'Karu', point: { latitude: 8.9912, longitude: 7.6031 } },
-  { name: 'Mararaba', point: { latitude: 8.9939, longitude: 7.5736 } },
-  { name: 'Nyanya', point: { latitude: 9.0234, longitude: 7.5686 } },
-  { name: 'Nasarawa', point: { latitude: 8.5, longitude: 7.75 } },
-  { name: 'Abuja', point: { latitude: 9.0765, longitude: 7.3986 } },
-];
-
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  if (!API) throw new Error('NEXT_PUBLIC_API_URL is not configured.');
-  const response = await fetch(`${API}${path}`, {
+  const response = await fetchApi(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...init?.headers },
   });
@@ -61,7 +54,7 @@ function MapPanel({
   locations: Record<string, Point>;
   activeZone: string;
   loading: boolean;
-  onFocus: (zone: (typeof zones)[number]) => void;
+  onFocus: (zone: (typeof corridorZones)[number]) => void;
   onLocate: () => void;
   onSelect: (id: string) => void;
 }) {
@@ -73,14 +66,14 @@ function MapPanel({
   return <section className="live-map" aria-label="Live service area map">
     <div className="map-heading"><span><span className="eyebrow">LIVE SERVICE AREA</span><strong>Find care nearby</strong></span><span className="map-center">{activeZone}</span></div>
     <div className="map-zones">
-      {zones.map((zone) => <button key={zone.name} className={activeZone === zone.name ? 'active' : ''} onClick={() => onFocus(zone)}>{zone.name}</button>)}
+      {corridorZones.map((zone) => <button key={zone.name} className={activeZone === zone.name ? 'active' : ''} onClick={() => onFocus(zone)}>{zone.name}</button>)}
       <button className="map-locate" onClick={onLocate}><LocateFixed size={13} /> Use my location</button>
     </div>
     <svg className="map-canvas" viewBox="0 0 600 340" role="img" aria-label={`Map focused on ${activeZone}; ${vendors.length} nearby laundry partners`}>
       <path className="map-road road-main" d="M-20 240C85 210 88 159 176 174s119 63 187 15 96-115 260-93" />
       <path className="map-road road-secondary" d="M65 20c55 80 96 87 132 154s102 86 122 186M424-10c-31 70-16 120 18 174s40 93 26 190" />
       <path className="map-road road-secondary" d="M-8 92c89 36 173 21 239-17s133-27 218 12 96 29 164 4" />
-      {zones.map((zone) => {
+      {corridorZones.map((zone) => {
         const point = project(zone.point);
         return <g key={zone.name} className="map-zone-label" onClick={() => onFocus(zone)}>
           <circle cx={point.x} cy={point.y} r="4" />
@@ -140,7 +133,7 @@ function orderPaymentLabel(order: Order) {
 export default function Home({ initialPersona = 'customer' }: { initialPersona?: Persona }) {
   const [persona, setPersona] = useState<Persona>(initialPersona);
   const [token, setToken] = useState('');
-  const [user, setUser] = useState<{ full_name: string; role: string } | null>(null);
+  const [user, setUser] = useState<PortalUser | null>(null);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [selectedVendor, setSelectedVendor] = useState('');
   const [vendorSearch, setVendorSearch] = useState('');
@@ -149,9 +142,9 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [paymentProvider, setPaymentProvider] = useState<'PAYSTACK' | 'FLUTTERWAVE'>('PAYSTACK');
   const [address, setAddress] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [pickupPoint, setPickupPoint] = useState(zones[0].point);
-  const [deliveryPoint, setDeliveryPoint] = useState(zones[0].point);
-  const [mapCenter, setMapCenter] = useState(zones[0].point);
+  const [pickupPoint, setPickupPoint] = useState(corridorZones[0].point);
+  const [deliveryPoint, setDeliveryPoint] = useState(corridorZones[0].point);
+  const [mapCenter, setMapCenter] = useState(corridorZones[0].point);
   const [activeZone, setActiveZone] = useState('Karu');
   const [vendorLoading, setVendorLoading] = useState(true);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -164,6 +157,8 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [socket, setSocket] = useState<Socket | null>(null);
   const [locations, setLocations] = useState<Record<string, { latitude: number; longitude: number }>>({});
   const [sharingLocation, setSharingLocation] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLElement>(null);
   const vendor = vendors.find((item) => item.id === selectedVendor);
   const subtotal = useMemo(() => vendor?.services.filter((item) => selectedServices.includes(item.service)).reduce((sum, item) => sum + item.priceKobo, 0) ?? 0, [vendor, selectedServices]);
   const visibleVendors = vendors.filter((item) => {
@@ -179,12 +174,28 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   }, [vendor]);
 
   useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
     const savedToken = localStorage.getItem('laundryMapToken');
     const savedUser = localStorage.getItem('laundryMapUser');
     if (!savedToken || !savedUser) return;
     try {
       setToken(savedToken);
-      const restoredUser = JSON.parse(savedUser) as { full_name: string; role: string };
+      const restoredUser = JSON.parse(savedUser) as PortalUser;
       setUser(restoredUser);
       setPersona(restoredUser.role.toLowerCase() as Persona);
     } catch {
@@ -194,14 +205,16 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   }, []);
 
   useEffect(() => {
-    if (!API) {
+    try {
+      getApiBaseUrl();
+    } catch (error) {
       setVendorLoading(false);
-      setNotice('NEXT_PUBLIC_API_URL is not configured. Live services are unavailable.');
+      setNotice(error instanceof Error ? error.message : 'The API URL is not configured.');
       return;
     }
     const controller = new AbortController();
     setVendorLoading(true);
-    fetch(`${API}/api/vendors?latitude=${mapCenter.latitude}&longitude=${mapCenter.longitude}`, { signal: controller.signal }).then((response) => {
+    fetchApi(`/api/vendors?latitude=${mapCenter.latitude}&longitude=${mapCenter.longitude}`, { signal: controller.signal }).then((response) => {
       if (!response.ok) throw new Error('Nearby partner request failed');
       return response.json();
     }).then((data: Vendor[]) => {
@@ -248,11 +261,16 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
 
   useEffect(() => {
     if (!token || !user) return;
-    if (!API) {
-      setNotice('NEXT_PUBLIC_API_URL is not configured. Live updates are unavailable.');
+    if (user.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL') return;
+    if (user.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL') return;
+    let apiOrigin: string;
+    try {
+      apiOrigin = getApiBaseUrl();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The API URL is not configured.');
       return;
     }
-    const connection = io(API, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
+    const connection = io(apiOrigin, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
     connection.on('connect_error', () => setNotice('Live connection unavailable. Refresh to reconnect.'));
     connection.on('order:status', (event: { id: string; status?: string; paymentStatus?: string; paymentReconciliationRequired?: boolean }) => {
       setOrders((current) => current.map((order) => {
@@ -304,6 +322,8 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
 
   useEffect(() => {
     if (!token || !user) return;
+    if (user.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL') return;
+    if (user.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL') return;
     if (user.role === 'CUSTOMER') request<Order[]>('/api/orders', token).then((items) => setOrders(items.map((order) => ({
       ...order,
       deliveryOtp: sessionStorage.getItem(`laundryMapOtp:${order.id}`) ?? order.deliveryOtp ?? undefined,
@@ -355,8 +375,10 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   async function submitAuth(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
-    if (!API) {
-      setNotice('NEXT_PUBLIC_API_URL is not configured.');
+    try {
+      getApiBaseUrl();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The API URL is not configured.');
       setBusy(false);
       return;
     }
@@ -365,7 +387,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       ? { fullName: fields.get('name'), email: fields.get('email'), phone: fields.get('phone'), password: fields.get('password') }
       : { email: fields.get('email'), password: fields.get('password') };
     try {
-      const result = await fetch(`${API}/api/auth/${authMode === 'register' ? 'register' : 'login'}`, {
+      const result = await fetchApi(`/api/auth/${authMode === 'register' ? 'register' : 'login'}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const data = await result.json();
@@ -375,6 +397,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       setUser(data.user);
       localStorage.setItem('laundryMapToken', data.token);
       localStorage.setItem('laundryMapUser', JSON.stringify(data.user));
+      setMenuOpen(false);
       setNotice(`Welcome${data.user.full_name ? `, ${data.user.full_name.split(' ')[0]}` : ''}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Unable to sign in');
@@ -495,12 +518,64 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to confirm delivery'); }
   }
 
+  const activeWorkspace = user?.role === 'CUSTOMER'
+    ? '/customer'
+    : user?.role === 'VENDOR'
+      ? '/vendor'
+      : user?.role === 'COURIER'
+        ? '/courier'
+        : '/auth';
+  const registrationPending = user?.role === 'VENDOR'
+    ? user.approvalStatus === 'PENDING_APPROVAL'
+    : user?.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL';
+
   return (
     <main className="app-shell">
-      <header className="topbar">
+      <header className="topbar" ref={menuRef}>
         <Brand href="#home" />
-        <div className="location-chip"><MapPin size={15} /><span>{activeZone}</span><span className="live-dot" /></div>
-        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); setCatalog(null); setVendorAlert(false); }}><LogOut size={15} /> Sign out</button> : <div className="workspace-links"><a className="account-button" href="/customer">Customer</a><a className="account-button" href="/vendor">Vendor</a><a className="account-button" href="/courier">Courier</a><a className="account-button" href="/auth"><LogIn size={15} /> Account</a></div>}
+        <div className="topbar-actions">
+          <label className="location-chip corridor-selector"><MapPin size={15} /><span className="visually-hidden">Service corridor zone</span><select
+            aria-label="Service corridor zone"
+            value={corridorZones.some((zone) => zone.name === activeZone) ? activeZone : 'Karu'}
+            onChange={(event) => {
+              const zone = corridorZones.find((item) => item.name === event.target.value);
+              if (zone) focusZone(zone);
+            }}
+          >{corridorZones.map((zone) => <option key={zone.name} value={zone.name}>{zone.name}</option>)}</select><span className="live-dot" /></label>
+          <button
+            className="account-button menu-toggle"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls="account-menu"
+            onClick={() => setMenuOpen((open) => !open)}
+          >Menu / Account</button>
+          <nav id="account-menu" className="menu-dropdown z-50" aria-label="Account menu" role="menu" hidden={!menuOpen}>
+            {user ? <>
+              <div className="menu-account-summary">
+                <strong>{user.full_name}</strong>
+                <span className="menu-role-badge">{registrationPending ? 'Awaiting approval' : user.role}</span>
+              </div>
+              <a role="menuitem" href={activeWorkspace} onClick={() => setMenuOpen(false)}>Open {user.role.toLowerCase()} workspace</a>
+              <button role="menuitem" type="button" onClick={() => {
+                localStorage.removeItem('laundryMapToken');
+                localStorage.removeItem('laundryMapUser');
+                setToken('');
+                setUser(null);
+                setOrders([]);
+                setJobs([]);
+                setCatalog(null);
+                setVendorAlert(false);
+                setMenuOpen(false);
+              }}><LogOut size={15} /> Sign out</button>
+            </> : <>
+              <a role="menuitem" href="/customer" onClick={() => setMenuOpen(false)}>Customer Portal</a>
+              <a role="menuitem" href="/vendor" onClick={() => setMenuOpen(false)}>Vendor Partner Portal</a>
+              <a role="menuitem" href="/courier" onClick={() => setMenuOpen(false)}>Courier Portal</a>
+              <a role="menuitem" href="/auth" onClick={() => setMenuOpen(false)}><LogIn size={15} /> Sign In / Create Account</a>
+            </>}
+          </nav>
+        </div>
       </header>
 
       <section className="hero" id="home">
@@ -570,6 +645,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
           {persona === 'vendor' && <>
             <div className="section-heading"><div><span className="eyebrow">PARTNER WORKSPACE</span><h2>Incoming orders</h2></div><span className="section-index">ACCEPT WITHIN 02:00</span></div>
             <p className="intro-note">New pickup requests appear here in real time. Order acceptance is time-bound so customers can keep moving.</p>
+            {user?.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL' && <section className="access-prompt" role="status"><h3>Partner application received</h3><p>Your business details are saved. Operations will approve the vendor account before orders and catalog tools become available.</p></section>}
             {user?.role === 'VENDOR' && catalog && <section className="vendor-catalog"><h3>{catalog.business_name} · Service catalog</h3>{catalog.services.map((item) => <div key={item.service}><span>{serviceLabels[item.service] ?? item.service}</span><strong>{naira(item.priceKobo)}</strong></div>)}</section>}
             {user?.role === 'VENDOR' && vendorAlert && <p className="vendor-alert" role="status">A paid order is waiting for your response.</p>}
             {user?.role === 'VENDOR' ? orders.map((order) => <VendorOrder key={order.id} order={order} onAccept={acceptVendorOrder} onUpdate={updateOrder} />) : <AccountPrompt persona="vendor" />}
@@ -578,7 +654,8 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
           {persona === 'courier' && <>
             <div className="section-heading"><div><span className="eyebrow">DISPATCH BOARD</span><h2>Routes ready to run</h2></div><span className="section-index">KARU · MARARABA</span></div>
             <p className="intro-note">Each job includes both legs: collect from the customer, then return clean laundry to their door.</p>
-            {user?.role === 'COURIER' && <button className={sharingLocation ? 'secondary-button location-sharing' : 'secondary-button'} onClick={() => setSharingLocation((value) => !value)}><LocateFixed size={15} />{sharingLocation ? 'Stop sharing location' : 'Share live location'}</button>}
+            {user?.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL' && <section className="access-prompt" role="status"><h3>Courier application received</h3><p>Your vehicle and service zone are saved. Operations will verify your account before dispatches become available.</p></section>}
+            {user?.role === 'COURIER' && user.verificationStatus !== 'PENDING_APPROVAL' && <button className={sharingLocation ? 'secondary-button location-sharing' : 'secondary-button'} onClick={() => setSharingLocation((value) => !value)}><LocateFixed size={15} />{sharingLocation ? 'Stop sharing location' : 'Share live location'}</button>}
             {user?.role === 'COURIER' ? jobs.map((job) => {
               const isReturnLeg = ['READY_FOR_DELIVERY', 'DRIVER_ASSIGNED_FOR_DROPOFF'].includes(job.status);
               const origin = isReturnLeg ? `${job.vendor_latitude},${job.vendor_longitude}` : `${job.pickup_latitude},${job.pickup_longitude}`;

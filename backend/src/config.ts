@@ -60,7 +60,11 @@ export function validateRuntimeEnvironment(environment: NodeJS.ProcessEnv = proc
     const invalidVariables = [...new Set(parsed.error.issues.map((issue) => issue.path.join('.')))];
     throw new Error(`Invalid runtime configuration: ${invalidVariables.join(', ')}`);
   }
-  const origins = [...new Set([...(parsed.data.CORS_ORIGIN ?? []), ...(parsed.data.WEB_ORIGIN ?? [])])];
+  const origins = [...new Set([
+    ...(parsed.data.CORS_ORIGIN ?? []),
+    ...(parsed.data.WEB_ORIGIN ?? []),
+    'https://laundry-map-alpha.vercel.app',
+  ])];
   return { ...parsed.data, WEB_ORIGIN: origins, production, socketTransports: parsed.data.SOCKET_IO_TRANSPORTS };
 }
 

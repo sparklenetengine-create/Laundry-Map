@@ -3,8 +3,7 @@
 import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import Brand from '../../components/Brand';
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? '';
+import { fetchApi } from '../../api-client';
 
 export default function OperationsAdminLogin() {
   const [email, setEmail] = useState('');
@@ -17,8 +16,7 @@ export default function OperationsAdminLogin() {
     setBusy(true);
     setNotice('');
     try {
-      if (!API) throw new Error('NEXT_PUBLIC_API_URL is not configured.');
-      const response = await fetch(`${API}/api/auth/login`, {
+      const response = await fetchApi('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),

@@ -41,7 +41,7 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Operations tools for platform metrics, account search/status, vendor approval/operating hours/catalog prices, courier verification/availability, order/refund review, and corridor settings.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
 - Opt-in courier location sharing, network-only API requests, and an offline-resilient PWA shell.
-- Partner account provisioning through an operations CLI; public registration is customer-only.
+- Customer, vendor, and courier registration through the role-aware account form; vendors and couriers remain gated until operations approval.
 
 ## System Architecture
 
@@ -191,7 +191,7 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `OTP_ENCRYPTION_KEY` | API, Compose | Independent environment-store key material of at least 32 UTF-8 bytes for AES-GCM delivery-code encryption. Rotating `JWT_SECRET` does not invalidate active delivery codes. |
 | `JWT_EXPIRES_IN` | API | JWT lifetime; defaults to `12h`. |
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
-| `CORS_ORIGIN` | API | Production alias for `WEB_ORIGIN`; comma-separated HTTPS origins are also accepted. |
+| `CORS_ORIGIN` | API | Additional comma-separated browser origins; HTTPS is mandatory in production. `https://laundry-map-alpha.vercel.app` is explicitly allowed alongside configured origins. |
 | `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
 | `DATABASE_SSL` | API | Must be `true` in production; certificate validation is enabled. |
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
@@ -220,14 +220,14 @@ Do not commit `.env` files, production keys, credentials, or customer data. Exam
 
 ### Vendor
 
-- Sign in with an operations-provisioned vendor account.
+- Register with business name/address and a Karu, Mararaba, Nyanya, Nasarawa, or Abuja service zone, then wait for operations approval.
 - Receive real-time paid-order alerts with a visual/chime notification and server-issued two-minute countdown.
 - Accept the order, move it through processing, and mark it ready for delivery.
 - Inspect the vendor's current catalog prices in the vendor workspace.
 
 ### Courier
 
-- Sign in with an operations-provisioned courier account.
+- Register with vehicle type and a Karu, Mararaba, Nyanya, Nasarawa, or Abuja service zone, then wait for operations verification.
 - Receive real-time dispatch availability and claim paid, vendor-accepted jobs; assignments are atomic and first-come.
 - Navigate both legs: customer pickup to laundromat handoff, then laundromat pickup to customer drop-off.
 - Optionally share live location; confirm final delivery with the customer's six-digit code.
@@ -248,7 +248,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET /health/live` | Public | Process liveness |
 | `GET /health` | Public | Canonical Render health response: `{"status":"ok"}` |
 | `GET /health/ready` | Public | PostgreSQL and Redis readiness |
-| `POST /api/auth/register` | Public | Register a customer |
+| `POST /api/auth/register` | Public | Register a customer, vendor (`role`, business details, and corridor coordinates), or courier (`role`, vehicle type, and service zone); returns a signed JWT and profile. Partner JWTs are marked pending and cannot access protected APIs before approval. |
 | `POST /api/auth/login` | Public | Authenticate a customer, vendor, courier, or administrator; the operations UI accepts only `ADMIN` accounts |
 | `GET /api/vendors?latitude=...&longitude=...` | Public | Find nearby active vendors and services |
 | `POST /api/orders` | Customer JWT | Create order with server-side catalog pricing |
@@ -371,9 +371,9 @@ Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
-| Unit/API/frontend tests | **34 passed, 2 skipped** | `npm test`; backend 26 passed, frontend 8 passed, and 2 opt-in integration suites skipped. |
+| Unit/API/frontend tests | **36 passed, 2 skipped** | `npm test`; backend 27 passed, frontend 9 passed, and 2 opt-in database integration suites skipped. |
 | Dedicated lifecycle suite | **Not run** | Requires `RUN_INTEGRATION_TESTS=true` and PostgreSQL/PostGIS/Redis. CI runs database-backed suites with service containers. |
-| Instrumented coverage | **42.52% lines / 66.91% branches / 49.32% functions** | `npm run test:coverage`; 34 passed, 2 opt-in integration suites skipped |
+| Instrumented coverage | **43.55% lines / 66.38% branches / 50.30% functions** | `npm run test:coverage`; 36 passed, 2 opt-in database integration suites skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
 | PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
 | Redis adapter integration | **Not run** | Redis service unavailable locally |
@@ -384,7 +384,7 @@ The test framework is Node's built-in `node:test` with `tsx`; Jest and PyTest ar
 
 ## Partner Provisioning
 
-Public sign-up creates customer accounts only. Vendor and courier users are created by operations with the backend CLI. Run it from a securely configured shell after the database is available:
+Public role-aware sign-up creates vendor and courier applications in PostgreSQL transactionally, including PostGIS vendor coordinates and courier vehicle/service-zone fields. New partner accounts require operations approval before protected workspace API access. Operations can also provision accounts from a securely configured shell:
 
 ```sh
 npm run provision:partner -w @laundry-map/backend
@@ -455,6 +455,7 @@ Implemented production controls:
 - Runtime validation requires separate `OTP_ENCRYPTION_KEY` material (at least 32 UTF-8 bytes); AES-GCM delivery codes no longer depend on `JWT_SECRET`.
 - The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT/OTP-encryption keys; it has no development credential fallback and does not start local database services.
 - `npm run migrate -w @laundry-map/backend` serializes deploys with a PostgreSQL advisory lock, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies each SQL migration transactionally, and rejects edits to already-applied migrations. Existing databases with the original `users` table are baselined at `001_init.sql`; new databases apply it before later migrations.
+- Migration `006_courier_service_zone.sql` adds the corridor service-zone field used by courier registration.
 - Payment webhook event IDs and payload hashes are stored transactionally. Reconciliation-required payments and cancellation races are recorded for operational follow-up.
 - Unaccepted paid orders are expired by a periodic worker, using row locks and reconciliation logging. The admin-only refund route records confirmation of a refund performed through the payment provider; provider refund execution is not automated.
 - CI provisions PostgreSQL/PostGIS and Redis, runs migrations and database-backed integration tests, and checks type safety, test coverage, and the production build.
@@ -469,7 +470,7 @@ The Compose `production` profile is an application container deployment template
 
 - Paystack and Flutterwave checkout initialization and webhook verification are implemented. Provider sandbox settlement and database-backed delivery/retry behavior still require staging verification.
 - Provider refund execution is not implemented. Operations must refund through the provider dashboard or another approved process before using the admin-only confirmation route. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
-- There is no public vendor/courier registration, automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The isolated operations portal is not linked from public marketplace navigation.
+- There is no automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The isolated operations portal is not linked from public marketplace navigation.
 - The PostGIS image still uses `001_init.sql` and `002_seed.sql` for local empty-volume bootstrap. Production schema evolution uses the tracked SQL migration runner; the runner and migrations need verification against the actual managed database provider.
 - Tests include database-backed migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out cases; their latest execution is pending CI. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
 

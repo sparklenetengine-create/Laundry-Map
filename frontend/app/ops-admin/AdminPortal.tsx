@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import Brand from '../components/Brand';
+import { fetchApi } from '../api-client';
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? '';
 const serviceOptions = [
   { id: 'WASH_AND_FOLD', label: 'Wash & Fold' },
   { id: 'DRY_CLEANING', label: 'Dry Cleaning' },
@@ -36,8 +36,7 @@ type Overview = {
 };
 
 async function apiRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  if (!API) throw new Error('NEXT_PUBLIC_API_URL is not configured.');
-  const response = await fetch(`${API}${path}`, {
+  const response = await fetchApi(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...init?.headers },
   });
