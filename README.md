@@ -2,7 +2,7 @@
 
 **Neighborhood laundry, from pickup to doorstep.**
 
-Laundry Map is a multi-persona laundry marketplace for a pilot in the Karu and Mararaba corridor of Nasarawa State, Nigeria. Customers choose local laundry services and arrange pickup and delivery. Vendors accept and process orders. Couriers handle both delivery legs with live order tracking.
+Laundry Map is a multi-persona laundry marketplace for the Karu–Mararaba–Nyanya–Nasarawa–Abuja corridor in Nigeria. Customers choose local laundry services and arrange pickup and delivery. Vendors accept and process orders. Couriers handle both delivery legs with live order tracking.
 
 This repository is an npm-workspaces monorepo. It includes a Next.js Progressive Web App, an Express and Socket.IO API, PostgreSQL with PostGIS, Redis, Docker Compose, and a GitHub Codespaces development container.
 
@@ -29,7 +29,7 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 
 ## Capabilities
 
-- Customer, vendor, courier, and administrator workspaces in one responsive PWA (`/customer`, `/vendor`, `/courier`, and `/admin`).
+- Customer, vendor, and courier workspaces in one responsive PWA (`/customer`, `/vendor`, and `/courier`), plus an isolated operations portal at `/ops-admin` with sign-in at `/ops-admin/login`.
 - Wash & Fold, Dry Cleaning, and Ironing services with vendor-specific catalog pricing.
 - Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
 - Interactive zone-focused map for Karu, Mararaba, Nyanya, Nasarawa, and Abuja, with live vendor prices and subscribed courier locations.
@@ -37,7 +37,8 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
 - Operations-only refund confirmation for paid orders awaiting reconciliation, with a transactional audit record.
-- Restricted Admin Portal at `/admin`, protected `/api/admin/*` APIs, append-only admin audit records, and role-specific status management.
+- Admin sign-in and portal routes are excluded from indexing and omitted from public persona navigation. Admin APIs verify the JWT `ADMIN` role on every request.
+- Operations tools for platform metrics, account search/status, vendor approval/operating hours/catalog prices, courier verification/availability, order/refund review, and corridor settings.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
 - Opt-in courier location sharing, network-only API requests, and an offline-resilient PWA shell.
 - Partner account provisioning through an operations CLI; public registration is customer-only.
@@ -130,7 +131,7 @@ State transitions are checked in application code and performed under `SELECT ..
 │   ├── db/                 # Initial schema and pilot seed data
 │   └── src/                # Auth, API, orders, lifecycle, provisioning CLI
 ├── frontend/
-│   ├── app/                # Customer, vendor, courier, and admin PWA routes
+│   ├── app/                # Customer, vendor, courier, and isolated operations routes
 │   └── public/             # Manifest, icons, service worker
 ├── docker-compose.yml      # Development and production profiles
 ├── package.json            # npm workspace scripts
@@ -211,24 +212,32 @@ Do not commit `.env` files, production keys, credentials, or customer data. Exam
 
 ### Customer
 
-- Browse nearby laundromats and current service pricing.
+- Use one-tap Karu, Mararaba, Nyanya, Nasarawa, and Abuja map presets or opt in to share the device location for a nearby-vendor search.
+- Browse live partner pins, distances, and Wash & Fold, Dry Cleaning, and Ironing prices.
 - Select Wash & Fold, Dry Cleaning, or Ironing.
-- Enter pickup and delivery addresses; location coordinates are requested only after tapping **Use my location**.
-- Pay through Paystack or Flutterwave and follow payment state, order history, courier location, and the delivery code. Redirect parameters trigger server-side provider verification; only verified provider responses and webhooks can update payment state.
+- Enter pickup and delivery addresses; location coordinates are requested only after tapping **Use my location**. The server calculates the authoritative order total.
+- Pay through Paystack or Flutterwave and follow the live eight-stage order timeline, server-calculated care/delivery/total price breakdown, courier location, and prominent six-digit delivery code. Redirect parameters trigger server-side provider verification; only verified provider responses and webhooks can update payment state.
 
 ### Vendor
 
 - Sign in with an operations-provisioned vendor account.
-- Receive a paid order with a server-issued two-minute acceptance deadline and an audio alert.
+- Receive real-time paid-order alerts with a visual/chime notification and server-issued two-minute countdown.
 - Accept the order, move it through processing, and mark it ready for delivery.
 - Inspect the vendor's current catalog prices in the vendor workspace.
 
 ### Courier
 
 - Sign in with an operations-provisioned courier account.
-- Claim a paid, vendor-accepted dispatch; assignments are atomic and first-come.
-- Navigate the customer-to-laundromat pickup leg and the laundromat-to-customer return leg.
+- Receive real-time dispatch availability and claim paid, vendor-accepted jobs; assignments are atomic and first-come.
+- Navigate both legs: customer pickup to laundromat handoff, then laundromat pickup to customer drop-off.
 - Optionally share live location; confirm final delivery with the customer's six-digit code.
+
+### Operations Admin
+
+- Sign in only at `/ops-admin/login`; `/admin` redirects to the protected portal route.
+- The portal verifies its saved JWT against the admin overview endpoint before rendering controls. The API independently checks `ADMIN` role authorization on every admin and operations request.
+- Search and activate/suspend accounts; manage vendor approval, operating hours, and NGN catalog prices; manage courier verification and availability; inspect metrics, orders, refunds, and platform settings.
+- Public customer/vendor/courier navigation does not link to the operations portal. These routes set `noindex, nofollow` metadata.
 
 ## API Reference
 
@@ -240,7 +249,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET /health` | Public | Canonical Render health response: `{"status":"ok"}` |
 | `GET /health/ready` | Public | PostgreSQL and Redis readiness |
 | `POST /api/auth/register` | Public | Register a customer |
-| `POST /api/auth/login` | Public | Authenticate a customer, vendor, courier, or administrator |
+| `POST /api/auth/login` | Public | Authenticate a customer, vendor, courier, or administrator; the operations UI accepts only `ADMIN` accounts |
 | `GET /api/vendors?latitude=...&longitude=...` | Public | Find nearby active vendors and services |
 | `POST /api/orders` | Customer JWT | Create order with server-side catalog pricing |
 | `GET /api/orders` | Customer JWT | List customer's orders and timeline |
@@ -316,7 +325,7 @@ These are implementation choices, not benchmark claims. Measure query plans, poo
 ## Security and Payments
 
 - Passwords are hashed with bcrypt; request bodies and coordinates are validated with Zod.
-- JWT authentication and role checks protect REST routes and Socket.IO subscriptions. Order-room membership is checked against the database.
+- JWT authentication and role checks protect REST routes and Socket.IO subscriptions. Every `/api/admin/*` and `/api/operations/*` route requires `ADMIN`; order-room membership is checked against the database.
 - Helmet, CORS allowlisting, and API rate limiting are enabled.
 - Paystack signatures use HMAC-SHA512 and Flutterwave signatures use HMAC-SHA256; both use constant-time comparison against the exact raw body. Legacy shared-hash-only Flutterwave headers are rejected.
 - Webhook event IDs are persisted with payload hashes to make retries idempotent. Confirmations require a matching initialized provider reference, exact amount, and NGN currency. Payment, order, and webhook event updates share a database transaction.
@@ -357,14 +366,14 @@ Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. 
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-28` · **Runtime:** Node.js 22.23.5 · **Environment:** Local Codespace; database-backed integration suites were not run.
+**Verification timestamp:** `2026-11-29` · **Runtime:** Node.js 24.22.3 · **Environment:** Local Codespace; database-backed integration suites were not run. The project requires Node.js 20.11 or later; the deployment runtime is configured for Node.js 22.
 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
-| Unit/API/frontend tests | **31 passed, 2 skipped** | `npm test`; backend 25 passed, frontend 6 passed, and 2 opt-in integration suites skipped. |
+| Unit/API/frontend tests | **34 passed, 2 skipped** | `npm test`; backend 26 passed, frontend 8 passed, and 2 opt-in integration suites skipped. |
 | Dedicated lifecycle suite | **Not run** | Requires `RUN_INTEGRATION_TESTS=true` and PostgreSQL/PostGIS/Redis. CI runs database-backed suites with service containers. |
-| Instrumented coverage | **43.77% lines / 74.38% branches / 51.37% functions** | `npm run test:coverage`; 31 passed, 2 opt-in integration suites skipped |
+| Instrumented coverage | **42.52% lines / 66.91% branches / 49.32% functions** | `npm run test:coverage`; 34 passed, 2 opt-in integration suites skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
 | PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
 | Redis adapter integration | **Not run** | Redis service unavailable locally |
@@ -460,7 +469,7 @@ The Compose `production` profile is an application container deployment template
 
 - Paystack and Flutterwave checkout initialization and webhook verification are implemented. Provider sandbox settlement and database-backed delivery/retry behavior still require staging verification.
 - Provider refund execution is not implemented. Operations must refund through the provider dashboard or another approved process before using the admin-only confirmation route. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
-- There is no public vendor/courier registration, admin dashboard, automatic courier dispatch algorithm, geocoding provider, or address autocomplete.
+- There is no public vendor/courier registration, automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The isolated operations portal is not linked from public marketplace navigation.
 - The PostGIS image still uses `001_init.sql` and `002_seed.sql` for local empty-volume bootstrap. Production schema evolution uses the tracked SQL migration runner; the runner and migrations need verification against the actual managed database provider.
 - Tests include database-backed migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out cases; their latest execution is pending CI. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
 

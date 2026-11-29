@@ -326,3 +326,135 @@ body,
   outline: 2px solid #2563eb;
   outline-offset: 2px;
 }
+
+.admin-user-search {
+  display: grid;
+  gap: 7px;
+  max-width: 420px;
+  margin-top: 20px;
+  color: #475569;
+  font-size: 11px;
+}
+
+.admin-user-search input {
+  height: 38px;
+  border: 1px solid #bfdbfe;
+  background: #fff;
+  padding: 0 10px;
+  color: #172554;
+}
+
+.delivery-otp-card {
+  display: grid;
+  gap: 7px;
+  width: max-content;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+}
+
+.delivery-otp-card > small:first-child {
+  color: #1e40af;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.delivery-otp-card > small:last-child {
+  color: #475569;
+  font-size: 9px;
+}
+
+.delivery-otp-card strong {
+  display: flex;
+  gap: 6px;
+}
+
+.delivery-otp-card strong span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 36px;
+  border: 1px solid #bfdbfe;
+  background: #fff;
+  color: #172554;
+  font: 700 18px var(--sans);
+}
+
+.order-progress {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.order-progress > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #7b8794;
+  font-size: 8px;
+  line-height: 1.3;
+}
+
+.order-progress i {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+
+.order-progress .complete {
+  color: #1e40af;
+}
+
+.order-progress .complete i,
+.order-progress .current i {
+  background: #2563eb;
+}
+
+.order-progress .current {
+  color: #1e40af;
+  font-weight: 700;
+}
+
+.cancelled-progress {
+  display: block;
+  margin: 10px 0;
+  color: #9f1239;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.order-cost-breakdown {
+  display: grid;
+  gap: 5px;
+  max-width: 320px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 9px;
+}
+
+.order-cost-breakdown span {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.order-cost-breakdown span:last-child {
+  border-top: 1px solid #dbeafe;
+  padding-top: 6px;
+  color: #172554;
+  font-weight: 700;
+}
+
+@media (max-width: 500px) {
+  .order-progress {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import Home from './page.js';
 import VendorPortal from './vendor/page.js';
 import CourierPortal from './courier/page.js';
+import AdminPortal from './ops-admin/AdminPortal.js';
+import { metadata as operationsAdminMetadata } from './ops-admin/layout.js';
 
 test('customer home renders the pilot service catalog and persona navigation', () => {
   const markup = renderToStaticMarkup(createElement(Home));
@@ -26,6 +28,7 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /ORDER PREVIEW/);
   assert.match(markup, /href="\/auth"/);
   assert.doesNotMatch(markup, /Explore the demo|Karu Fresh Fold|DEMO DIRECTORY/);
+  assert.doesNotMatch(markup, /href="\/(?:ops-admin|admin)(?:\/|")/);
 });
 
 test('vendor and courier routes open their role-gated workspaces', () => {
@@ -38,4 +41,16 @@ test('vendor and courier routes open their role-gated workspaces', () => {
   assert.doesNotMatch(vendorMarkup, /New to Laundry Map\? Create an account/);
   assert.match(courierMarkup, /Routes ready to run/);
   assert.match(courierMarkup, /Partner and courier accounts are verified/);
+  assert.doesNotMatch(vendorMarkup + courierMarkup, /href="\/(?:ops-admin|admin)(?:\/|")/);
+});
+
+test('admin controls stay hidden until an administrator token is verified', () => {
+  const markup = renderToStaticMarkup(createElement(AdminPortal));
+
+  assert.match(markup, /Verifying administrator access/);
+  assert.doesNotMatch(markup, /<button|<input|\/api\/admin\//);
+});
+
+test('operations admin routes are excluded from search indexing', () => {
+  assert.deepEqual(operationsAdminMetadata.robots, { index: false, follow: false });
 });

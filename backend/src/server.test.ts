@@ -109,6 +109,41 @@ test('ledger balance endpoints enforce persona authorization', async () => {
   assert.equal(courierAsAdmin.status, 403);
 });
 
+test('all admin and operations routes reject unauthenticated and non-admin callers', async () => {
+  const adminRoutes: { method: string; path: string }[] = [
+    { method: 'GET', path: '/api/admin/overview' },
+    { method: 'GET', path: '/api/admin/metrics' },
+    { method: 'GET', path: '/api/admin/audit' },
+    { method: 'GET', path: '/api/admin/users' },
+    { method: 'PATCH', path: '/api/admin/users/7d9d3e51-0912-45ab-8c6a-c41c9e431171/status' },
+    { method: 'GET', path: '/api/admin/vendors' },
+    { method: 'PATCH', path: '/api/admin/vendors/7d9d3e51-0912-45ab-8c6a-c41c9e431171/status' },
+    { method: 'GET', path: '/api/admin/couriers' },
+    { method: 'PATCH', path: '/api/admin/couriers/7d9d3e51-0912-45ab-8c6a-c41c9e431171/status' },
+    { method: 'GET', path: '/api/admin/ledger' },
+    { method: 'POST', path: '/api/admin/payouts/VENDOR/7d9d3e51-0912-45ab-8c6a-c41c9e431171/confirm' },
+    { method: 'GET', path: '/api/admin/orders' },
+    { method: 'GET', path: '/api/admin/refunds' },
+    { method: 'PUT', path: '/api/admin/settings/corridor' },
+    { method: 'GET', path: '/api/admin/settings' },
+    { method: 'PUT', path: '/api/admin/pricing/7d9d3e51-0912-45ab-8c6a-c41c9e431171/WASH_AND_FOLD' },
+    { method: 'POST', path: '/api/admin/refunds/7d9d3e51-0912-45ab-8c6a-c41c9e431171/confirm' },
+    { method: 'POST', path: '/api/operations/orders/7d9d3e51-0912-45ab-8c6a-c41c9e431171/refund' },
+  ];
+
+  for (const route of adminRoutes) {
+    const unauthenticated = await fetch(`${apiUrl}${route.path}`, { method: route.method });
+    assert.equal(unauthenticated.status, 401, `${route.method} ${route.path} must reject anonymous requests`);
+
+    const nonAdmin = await fetch(`${apiUrl}${route.path}`, {
+      method: route.method,
+      headers: { Authorization: `Bearer ${customerToken}`, 'Content-Type': 'application/json' },
+      body: route.method === 'GET' ? undefined : JSON.stringify({}),
+    });
+    assert.equal(nonAdmin.status, 403, `${route.method} ${route.path} must reject customer JWTs`);
+  }
+});
+
 test('authenticated Socket.IO health ping returns an acknowledgement', async () => {
   socket = createClient(apiUrl, { auth: { token: customerToken }, transports: ['websocket'], reconnection: false });
   await new Promise<void>((resolve, reject) => {

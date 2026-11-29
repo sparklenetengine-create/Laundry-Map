@@ -785,7 +785,9 @@ app.get('/api/admin/vendors', authenticate, asyncHandler(async (req: Authenticat
   if (!(await requireAdmin(req, res))) return;
   const result = await pool.query(
     `SELECT v.id, v.business_name, v.address, v.approval_status, v.operating_hours, v.service_radius_meters,
-            v.is_active, v.user_id, u.full_name, u.email
+            v.is_active, v.user_id, u.full_name, u.email,
+            (SELECT COALESCE(json_agg(json_build_object('service', p.service, 'priceKobo', p.price_kobo) ORDER BY p.service), '[]'::json)
+             FROM vendor_service_prices p WHERE p.vendor_id = v.id) AS services
      FROM vendors v JOIN users u ON u.id = v.user_id
      ORDER BY v.created_at DESC LIMIT 200`,
   );

@@ -12,6 +12,16 @@ const statusLabels: Record<string, string> = {
   AT_LAUNDROMAT: 'At the laundromat', PROCESSING: 'Being cared for', READY_FOR_DELIVERY: 'Ready to come home',
   DRIVER_ASSIGNED_FOR_DROPOFF: 'On the way back', DELIVERED: 'Delivered', CANCELLED: 'Cancelled',
 };
+const orderProgress = [
+  { status: 'CREATED', label: 'Received' },
+  { status: 'DRIVER_ASSIGNED_FOR_PICKUP', label: 'Courier assigned' },
+  { status: 'PICKED_UP', label: 'Picked up' },
+  { status: 'AT_LAUNDROMAT', label: 'At laundromat' },
+  { status: 'PROCESSING', label: 'In care' },
+  { status: 'READY_FOR_DELIVERY', label: 'Ready' },
+  { status: 'DRIVER_ASSIGNED_FOR_DROPOFF', label: 'Returning' },
+  { status: 'DELIVERED', label: 'Delivered' },
+] as const;
 const services = [
   { id: 'WASH_AND_FOLD', title: 'Wash & fold', detail: 'A fresh reset, sorted and folded.', icon: WashingMachine },
   { id: 'DRY_CLEANING', title: 'Dry cleaning', detail: 'Thoughtful care for the pieces you love.', icon: Sparkles },
@@ -19,7 +29,7 @@ const services = [
 ] as const;
 type Persona = 'customer' | 'vendor' | 'courier';
 type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; services: { service: string; priceKobo: number }[] };
-type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
+type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number | string; delivery_fee_kobo?: number | string; total_kobo?: number | string; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
 type Catalog = { business_name: string; services: { service: string; priceKobo: number }[] };
 type Point = { latitude: number; longitude: number };
@@ -490,7 +500,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       <header className="topbar">
         <Brand href="#home" />
         <div className="location-chip"><MapPin size={15} /><span>{activeZone}</span><span className="live-dot" /></div>
-        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); setCatalog(null); setVendorAlert(false); }}><LogOut size={15} /> Sign out</button> : <div className="workspace-links"><a className="account-button" href="/customer">Customer</a><a className="account-button" href="/vendor">Vendor</a><a className="account-button" href="/courier">Courier</a><a className="account-button" href="/admin">Admin</a><a className="account-button" href="/auth"><LogIn size={15} /> Account</a></div>}
+        {user ? <button className="account-button" onClick={() => { localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setToken(''); setUser(null); setOrders([]); setJobs([]); setCatalog(null); setVendorAlert(false); }}><LogOut size={15} /> Sign out</button> : <div className="workspace-links"><a className="account-button" href="/customer">Customer</a><a className="account-button" href="/vendor">Vendor</a><a className="account-button" href="/courier">Courier</a><a className="account-button" href="/auth"><LogIn size={15} /> Account</a></div>}
       </header>
 
       <section className="hero" id="home">
@@ -524,7 +534,37 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating"><strong>{naira(item.services[0]?.priceKobo ?? 0)}</strong><small>{serviceLabels[item.services[0]?.service] ?? 'Service pricing'}</small></span><span className="partner-distance">{(Number(item.distance_meters) / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendorLoading && <p className="empty-note">Loading live partner directory…</p>}{!vendorLoading && visibleVendors.length === 0 && <p className="empty-note">No active partners are available in this area right now.</p>}</div>
 
             <div className="section-heading order-heading"><div><span className="eyebrow">IN GOOD HANDS</span><h2>Your orders</h2></div>{socket?.connected && <span className="connection-state"><span className="live-dot" /> LIVE</span>}</div>
-            {orders.length ? <div className="order-list">{orders.map((order) => <article className="order-row" key={order.id}><span className="order-symbol"><PackageCheck size={18} /></span><span className="order-info"><strong>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || 'Laundry order'}</strong><small>#{order.id.slice(0, 8)} · {statusLabels[order.status] ?? order.status}</small>{order.deliveryOtp && order.status !== 'DELIVERED' && <small className="delivery-code">Delivery code: {order.deliveryOtp}</small>}{locations[order.id] && <a className="live-location" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${locations[order.id].latitude},${locations[order.id].longitude}`}><span className="live-dot" /> Courier location · view map</a>}{order.history?.length ? <div className="order-history">{order.history.map((entry, index) => <span className={entry.status === order.status ? 'history-step current' : 'history-step'} key={`${entry.status}-${index}`}><i />{statusLabels[entry.status] ?? entry.status}<small>{new Date(entry.at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small></span>)}</div> : null}</span><span className="status-pill">{orderPaymentLabel(order)}</span></article>)}</div> : <p className="empty-note">Your next fresh start will show up here.</p>}
+            {orders.length ? <div className="order-list">{orders.map((order) => {
+              const currentStage = orderProgress.findIndex((stage) => stage.status === order.status);
+              const subtotalKobo = Number(order.subtotal_kobo);
+              const deliveryFeeKobo = Number(order.delivery_fee_kobo);
+              const totalKobo = Number(order.total_kobo);
+              return <article className="order-row" key={order.id}>
+                <span className="order-symbol"><PackageCheck size={18} /></span>
+                <span className="order-info">
+                  <strong>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || 'Laundry order'}</strong>
+                  <small>#{order.id.slice(0, 8)} · {statusLabels[order.status] ?? order.status}</small>
+                  {order.deliveryOtp && order.status !== 'DELIVERED' && <div className="delivery-otp-card" aria-label="Six-digit delivery code">
+                    <small>SHOW YOUR COURIER</small>
+                    <strong>{order.deliveryOtp.split('').map((digit, index) => <span key={`${index}-${digit}`}>{digit}</span>)}</strong>
+                    <small>Keep this code private until your laundry arrives.</small>
+                  </div>}
+                  {order.status === 'CANCELLED' ? <span className="cancelled-progress">Order cancelled</span> : <div className="order-progress" aria-label="Order progress">
+                    {orderProgress.map((stage, index) => <span className={index < currentStage ? 'complete' : index === currentStage ? 'current' : ''} aria-current={index === currentStage ? 'step' : undefined} key={stage.status}>
+                      <i />{stage.label}
+                    </span>)}
+                  </div>}
+                  {Number.isFinite(subtotalKobo) && Number.isFinite(deliveryFeeKobo) && Number.isFinite(totalKobo) && <div className="order-cost-breakdown" aria-label="Order price breakdown">
+                    <span>Care subtotal <strong>{naira(subtotalKobo)}</strong></span>
+                    <span>Pickup and delivery <strong>{naira(deliveryFeeKobo)}</strong></span>
+                    <span>Total <strong>{naira(totalKobo)}</strong></span>
+                  </div>}
+                  {locations[order.id] && <a className="live-location" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${locations[order.id].latitude},${locations[order.id].longitude}`}><span className="live-dot" /> Courier location · view map</a>}
+                  {order.history?.length ? <div className="order-history">{order.history.map((entry, index) => <span className={entry.status === order.status ? 'history-step current' : 'history-step'} key={`${entry.status}-${index}`}><i />{statusLabels[entry.status] ?? entry.status}<small>{new Date(entry.at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small></span>)}</div> : null}
+                </span>
+                <span className="status-pill">{orderPaymentLabel(order)}</span>
+              </article>;
+            })}</div> : <p className="empty-note">Your next fresh start will show up here.</p>}
           </>}
 
           {persona === 'vendor' && <>

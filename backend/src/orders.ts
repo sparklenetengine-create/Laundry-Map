@@ -245,7 +245,8 @@ export async function listVendorOrders(vendorId: string) {
 
 export async function listCustomerOrders(customerId: string) {
   const result = await pool.query(
-    `SELECT o.id, o.status, o.payment_status, o.subtotal_kobo, o.created_at, o.delivery_otp_encrypted,
+    `SELECT o.id, o.status, o.payment_status, o.subtotal_kobo, o.delivery_fee_kobo,
+            o.subtotal_kobo + o.delivery_fee_kobo AS total_kobo, o.created_at, o.delivery_otp_encrypted,
             o.pickup_address, o.delivery_address,
             ST_Y(o.pickup_location::geometry) AS pickup_latitude,
             ST_X(o.pickup_location::geometry) AS pickup_longitude,
