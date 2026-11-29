@@ -7,6 +7,7 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import { Server } from 'socket.io';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { after, before, test } from 'node:test';
+import { withTestDatabaseCleanup } from './test-database-cleanup.js';
 
 const enabled = process.env.RUN_INTEGRATION_TESTS === 'true';
 
@@ -119,6 +120,7 @@ if (!enabled) {
       '003_operations_refunds.sql',
       '004_admin_auth_hardening.sql',
       '005_marketplace_splits_ledger.sql',
+      '006_courier_service_zone.sql',
     ]);
 
     customerId = await createUser('Customer', 'CUSTOMER');
@@ -154,21 +156,25 @@ if (!enabled) {
       await new Promise<void>((resolve) => fanoutServer?.close(() => resolve()));
     }
     await Promise.all([fanoutRedis?.quit(), fanoutRedisSub?.quit()]);
-    if (orderIds.length) {
-      await pool.query('DELETE FROM payment_reconciliation_events WHERE order_id = ANY($1::uuid[])', [orderIds]);
-      await pool.query('DELETE FROM payments WHERE order_id = ANY($1::uuid[])', [orderIds]);
-      await pool.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]);
+    try {
+      await withTestDatabaseCleanup(pool, async (client) => {
+        await client.query('DELETE FROM admin_audit_log WHERE actor_id = ANY($1::uuid[])', [userIds]);
+        await client.query('DELETE FROM ledger_entries WHERE order_id = ANY($1::uuid[])', [orderIds]);
+        await client.query('DELETE FROM payment_reconciliation_events WHERE order_id = ANY($1::uuid[])', [orderIds]);
+        await client.query('DELETE FROM payment_webhook_events WHERE event_id LIKE $1', [`${prefix}%`]);
+        await client.query('DELETE FROM payments WHERE order_id = ANY($1::uuid[])', [orderIds]);
+        await client.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]);
+        await client.query('DELETE FROM vendors WHERE user_id = ANY($1::uuid[])', [userIds]);
+        await client.query('DELETE FROM couriers WHERE user_id = ANY($1::uuid[])', [userIds]);
+        await client.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        if (!httpServer.listening) return resolve();
+        httpServer.close((error) => error ? reject(error) : resolve());
+      });
+      await closeServerDependencies();
     }
-    await pool.query('DELETE FROM payment_webhook_events WHERE event_id LIKE $1', [`${prefix}%`]);
-    if (userIds.length) {
-      await pool.query('DELETE FROM vendors WHERE user_id = ANY($1::uuid[])', [userIds]);
-      await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
-    }
-    await new Promise<void>((resolve, reject) => {
-      if (!httpServer.listening) return resolve();
-      httpServer.close((error) => error ? reject(error) : resolve());
-    });
-    await closeServerDependencies();
   });
 
   test('migrations install the PostGIS geography schema and nearby vendor lookup', async () => {
@@ -411,9 +417,9 @@ if (!enabled) {
     });
     assert.equal(forbidden.status, 403);
 
-    const statusEvent = new Promise<{ paymentStatus: string; status: string }>((resolve, reject) => {
+    const statusEvent = new Promise<{ id: string; paymentStatus: string; status: string; paymentReconciliationRequired: boolean }>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Refund status event timed out')), 5000);
-      customerSocket?.once('order:status', (event: { id: string; paymentStatus: string; status: string }) => {
+      customerSocket?.once('order:status', (event: { id: string; paymentStatus: string; status: string; paymentReconciliationRequired: boolean }) => {
         if (event.id !== order.id) return;
         clearTimeout(timeout);
         resolve(event);
@@ -425,6 +431,11 @@ if (!enabled) {
       body: requestBody,
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(await statusEvent, { paymentStatus: 'REFUNDED', status: 'CANCELLED' });
+    assert.deepEqual(await statusEvent, {
+      id: order.id,
+      paymentStatus: 'REFUNDED',
+      status: 'CANCELLED',
+      paymentReconciliationRequired: false,
+    });
   });
 }

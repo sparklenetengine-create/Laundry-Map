@@ -189,8 +189,8 @@ export async function transitionOrder(
     }
 
     await client.query(
-      `UPDATE orders SET status = $2, cancelled_at = CASE WHEN $2 = 'CANCELLED' THEN NOW() ELSE cancelled_at END,
-         payment_status = CASE WHEN $2 = 'CANCELLED' AND payment_status = 'PENDING' THEN 'FAILED' ELSE payment_status END,
+      `UPDATE orders SET status = $2::order_status, cancelled_at = CASE WHEN $2::order_status = 'CANCELLED' THEN NOW() ELSE cancelled_at END,
+         payment_status = CASE WHEN $2::order_status = 'CANCELLED' AND payment_status = 'PENDING' THEN 'FAILED' ELSE payment_status END,
          payment_reconciliation_required = payment_reconciliation_required OR $3,
          updated_at = NOW() WHERE id = $1`,
       [orderId, nextStatus, paymentReconciliationRequired],

@@ -132,11 +132,21 @@ async function receivePaymentWebhook(provider: 'PAYSTACK' | 'FLUTTERWAVE', req: 
   return res.sendStatus(200);
 }
 
-const paymentWebhookLimit = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false });
+function createApiRateLimiter() {
+  return rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    handler: (_req, res) => res.status(429).json({ error: 'Too many requests; try again later' }),
+  });
+}
+
+const paymentWebhookLimit = createApiRateLimiter();
 app.post('/api/payments/paystack/webhook', paymentWebhookLimit, express.raw({ type: 'application/json', limit: '128kb' }), asyncHandler(async (req, res) => receivePaymentWebhook('PAYSTACK', req, res)));
 app.post('/api/payments/flutterwave/webhook', paymentWebhookLimit, express.raw({ type: 'application/json', limit: '128kb' }), asyncHandler(async (req, res) => receivePaymentWebhook('FLUTTERWAVE', req, res)));
 app.use(express.json({ limit: '32kb' }));
-app.use('/api', rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
+app.use('/api', createApiRateLimiter());
 
 function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
@@ -1212,6 +1222,10 @@ app.post('/api/admin/refunds/:id/confirm', authenticate, asyncHandler(async (req
 }));
 
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (typeof error === 'object' && error !== null && 'type' in error) {
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request body' });
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body too large' });
+  }
   console.error(JSON.stringify({ event: 'http_request_failed', error: error instanceof Error ? error.name : 'unknown' }));
   if (res.headersSent) return;
   res.status(500).json({ error: 'Internal server error' });

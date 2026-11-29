@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 import { Redis } from 'ioredis';
 import { io as createClient, type Socket } from 'socket.io-client';
 import { after, before, test } from 'node:test';
+import { withTestDatabaseCleanup } from './test-database-cleanup.js';
 
 const enabled = process.env.RUN_INTEGRATION_TESTS === 'true';
 
@@ -134,20 +135,24 @@ if (!enabled) {
     if (httpServer?.listening) {
       await new Promise<void>((resolve, reject) => httpServer.close((error) => error ? reject(error) : resolve()));
     }
-    if (!pool) return;
-    if (orderIds.length) {
-      await pool.query('DELETE FROM ledger_entries WHERE order_id = ANY($1::uuid[])', [orderIds]);
-      await pool.query('DELETE FROM payment_reconciliation_events WHERE order_id = ANY($1::uuid[])', [orderIds]);
-      await pool.query('DELETE FROM payments WHERE order_id = ANY($1::uuid[])', [orderIds]);
-      await pool.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]);
+    try {
+      if (pool) {
+        await withTestDatabaseCleanup(pool, async (client) => {
+          await client.query('DELETE FROM admin_audit_log WHERE actor_id = ANY($1::uuid[])', [userIds]);
+          await client.query('DELETE FROM ledger_entries WHERE order_id = ANY($1::uuid[])', [orderIds]);
+          await client.query('DELETE FROM payment_reconciliation_events WHERE order_id = ANY($1::uuid[])', [orderIds]);
+          await client.query('DELETE FROM payment_webhook_events WHERE event_id LIKE $1', [`${prefix}%`]);
+          await client.query('DELETE FROM payments WHERE order_id = ANY($1::uuid[])', [orderIds]);
+          await client.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]);
+          if (vendorId) await client.query('DELETE FROM vendors WHERE id = $1', [vendorId]);
+          if (courierId) await client.query('DELETE FROM couriers WHERE id = $1', [courierId]);
+          await client.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
+        });
+      }
+    } finally {
+      await Promise.all([closeServerDependencies?.(), redis?.quit()]);
+      globalThis.fetch = originalFetch;
     }
-    await pool.query('DELETE FROM payment_webhook_events WHERE event_id LIKE $1', [`${prefix}%`]);
-    if (vendorId) await pool.query('DELETE FROM vendors WHERE id = $1', [vendorId]);
-    if (courierId) await pool.query('DELETE FROM couriers WHERE id = $1', [courierId]);
-    if (userIds.length) await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
-    await closeServerDependencies?.();
-    await redis?.quit();
-    globalThis.fetch = originalFetch;
   });
 
   test('multi-role lifecycle happy path settles, accepts, delivers, and credits ledger', async (context) => {
@@ -160,7 +165,7 @@ if (!enabled) {
       undefined,
       { method: 'POST', body: JSON.stringify({
         fullName: 'Lifecycle Customer', email: `${prefix}-customer@example.test`,
-        phone: `+234${String(Date.now()).slice(-10)}20`, password: 'Lifecycle-Customer-Password-123',
+        phone: `+234${String(Date.now()).slice(-8)}20`, password: 'Lifecycle-Customer-Password-123',
       }) },
     );
     assert.equal(customerRegister.status, 201);
@@ -173,7 +178,7 @@ if (!enabled) {
       undefined,
       { method: 'POST', body: JSON.stringify({
         fullName: 'Lifecycle Vendor', email: `${prefix}-vendor@example.test`,
-        phone: `+234${String(Date.now()).slice(-10)}21`, password: 'Lifecycle-Vendor-Password-123',
+        phone: `+234${String(Date.now()).slice(-8)}21`, password: 'Lifecycle-Vendor-Password-123',
         role: 'VENDOR',
         businessName: 'Karu Lifecycle Laundry', businessAddress: 'Karu Central',
         latitude: 9.0095, longitude: 7.5624,
@@ -188,7 +193,7 @@ if (!enabled) {
       undefined,
       { method: 'POST', body: JSON.stringify({
         fullName: 'Lifecycle Courier', email: `${prefix}-courier@example.test`,
-        phone: `+234${String(Date.now()).slice(-10)}22`, password: 'Lifecycle-Courier-Password-123',
+        phone: `+234${String(Date.now()).slice(-8)}22`, password: 'Lifecycle-Courier-Password-123',
         role: 'COURIER', vehicleType: 'Motorcycle', serviceZone: 'Karu',
       }) },
     );
@@ -305,12 +310,19 @@ if (!enabled) {
     assert.equal((await api('/api/admin/overview', vendorToken)).status, 403);
     assert.equal((await api('/api/admin/overview', courierToken)).status, 403);
 
-    const ledger = await pool.query<{ entry_type: string }>(
-      `SELECT entry_type FROM ledger_entries
+    const ledger = await pool.query<{ entry_type: string; direction: string }>(
+      `SELECT entry_type, direction FROM ledger_entries
        WHERE order_id = $1 AND entry_type IN ('VENDOR_EARNING', 'COURIER_EARNING', 'PLATFORM_COMMISSION')`,
       [orderId],
     );
-    assert.equal(ledger.rows.length, 3);
+    assert.deepEqual(ledger.rows.map(({ entry_type, direction }) => `${entry_type}:${direction}`).sort(), [
+      'COURIER_EARNING:CREDIT',
+      'COURIER_EARNING:DEBIT',
+      'PLATFORM_COMMISSION:CREDIT',
+      'PLATFORM_COMMISSION:DEBIT',
+      'VENDOR_EARNING:CREDIT',
+      'VENDOR_EARNING:DEBIT',
+    ]);
   });
 
   test('multi-role lifecycle timeout, refund, audit, event, and duplicate refund isolation', async (context) => {

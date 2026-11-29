@@ -14,7 +14,7 @@ process.env.REDIS_URL = 'redis://127.0.0.1:6379';
 process.env.WEB_ORIGIN = 'http://localhost:3000';
 process.env.NEXT_PUBLIC_API_URL = 'http://localhost:4000';
 
-const { httpServer } = await import('./server.js');
+const { closeServerDependencies, httpServer } = await import('./server.js');
 const server = httpServer;
 await new Promise<void>((resolve, reject) => {
   server.once('error', reject);
@@ -28,6 +28,7 @@ let socket: Socket | undefined;
 after(async () => {
   socket?.close();
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await closeServerDependencies();
 });
 
 test('health endpoint responds over HTTP without data services', async () => {
@@ -48,6 +49,26 @@ test('Render health endpoint returns the canonical status response', async () =>
   const response = await fetch(`${apiUrl}/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
+test('malformed JSON request bodies return a structured client error', async () => {
+  const response = await fetch(`${apiUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{',
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Invalid JSON request body' });
+});
+
+test('oversized JSON request bodies return a structured payload-too-large error', async () => {
+  const response = await fetch(`${apiUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value: 'x'.repeat(33 * 1024) }),
+  });
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: 'Request body too large' });
 });
 
 test('vendor search rejects invalid coordinates before querying the database', async () => {

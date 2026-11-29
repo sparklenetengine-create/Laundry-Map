@@ -352,35 +352,38 @@ NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build
 
 ### Integration Test Setup
 
-The database-backed tests cover migration records and PostGIS geography queries, transactional order creation, courier assignment locking, OTP verification after JWT-key rotation, timeout/refund reconciliation, webhook idempotency and mismatch/late-payment logging, authenticated order rooms, and Redis adapter fan-out. They are skipped by default when local services are absent. Run them with PostgreSQL 16 + PostGIS and Redis available:
+The database-backed tests cover migration records and PostGIS geography queries, transactional order creation, courier assignment locking, OTP verification after JWT-key rotation, timeout/refund reconciliation, webhook idempotency and mismatch/late-payment logging, authenticated order rooms, and Redis adapter fan-out. They are skipped by default when local services are absent. Start PostgreSQL/PostGIS and Redis, apply migrations, then enable the integration suites:
 
 ```sh
+docker compose --profile development up -d postgres redis
 npm run migrate:dev -w @laundry-map/backend
 RUN_INTEGRATION_TESTS=true npm test
 RUN_INTEGRATION_TESTS=true npm run test:coverage
 ```
 
-Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. The suite requires PostgreSQL/PostGIS and Redis and cleanly skips both lifecycle and legacy database scenarios when those services are unreachable. In CI, migrations, PostgreSQL/PostGIS, Redis, lifecycle tests, unit tests, coverage, and production builds run automatically.
+Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. It requires PostgreSQL/PostGIS and Redis. In CI, migrations, PostgreSQL/PostGIS, Redis, lifecycle tests, unit tests, coverage, and production builds run automatically.
 
 `.github/workflows/ci.yml` runs migrations and those integration tests against PostgreSQL/PostGIS and Redis service containers, then typechecks, measures coverage, and builds with `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng`.
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-29` · **Runtime:** Node.js 24.22.3 · **Environment:** Local Codespace; database-backed integration suites were not run. The project requires Node.js 20.11 or later; the deployment runtime is configured for Node.js 22.
+**Verification timestamp:** `2026-11-29` · **Runtime:** Node.js 24.22.3 · **Environment:** Local Codespace with PostgreSQL 18.7, PostGIS 3.6.1, and Redis 8.4.2. All opt-in database-backed suites ran against these live services. The repository's Compose configuration specifies PostgreSQL 16/PostGIS 3.4 and Redis 7, so this run does not replace version-matched staging verification. The project requires Node.js 20.11 or later; the deployment runtime is configured for Node.js 22.
 
 | Area | Result | Verification |
 | --- | --- | --- |
 | Type safety | **Pass** | `npm run typecheck`; backend and frontend |
-| Unit/API/frontend tests | **36 passed, 2 skipped** | `npm test`; backend 27 passed, frontend 9 passed, and 2 opt-in database integration suites skipped. |
-| Dedicated lifecycle suite | **Not run** | Requires `RUN_INTEGRATION_TESTS=true` and PostgreSQL/PostGIS/Redis. CI runs database-backed suites with service containers. |
-| Instrumented coverage | **43.55% lines / 66.38% branches / 50.30% functions** | `npm run test:coverage`; 36 passed, 2 opt-in database integration suites skipped |
+| Unit/API/frontend and database integration tests | **46 passed, 0 skipped** | `RUN_INTEGRATION_TESTS=true npm test`; 37 backend and 9 frontend tests, including 6 PostGIS/Redis integration cases and 2 lifecycle cases. |
+| Dedicated lifecycle suite | **2 passed** | `npm run test:lifecycle`; PostgreSQL/PostGIS and Redis were available. |
+| Instrumented coverage | **64.83% lines / 62.87% branches / 63.95% functions** | `RUN_INTEGRATION_TESTS=true npm run test:coverage`; 46 passed, 0 skipped |
 | Production build | **Pass** | `NEXT_PUBLIC_API_URL=https://api.laundrymap.ng npm run build`; backend TypeScript and Next.js 16 production build |
-| PostgreSQL/PostGIS migrations and integration cases | **Not run** | No matching local PostgreSQL 16 + PostGIS service or Docker runtime was available |
-| Redis adapter integration | **Not run** | Redis service unavailable locally |
-| GitHub Actions | **Configured; pending run** | `.github/workflows/ci.yml` |
+| PostgreSQL/PostGIS migrations and integration cases | **Pass** | All 6 tracked migrations applied and verified on PostgreSQL 18.7/PostGIS 3.6.1; see version-match caveat above |
+| Redis adapter integration | **Pass** | Authenticated order-room authorization and Redis adapter fan-out exercised against local Redis 8.4.2 |
+| GitHub Actions | **Configured** | `.github/workflows/ci.yml`; workflow status was not queried during this local verification |
 | Lighthouse and production performance | **Not measured** | No browser/Lighthouse run or representative production load test |
 
-The test framework is Node's built-in `node:test` with `tsx`; Jest and PyTest are not configured in this repository. The coverage result excludes the skipped database-backed integration suite. Do not treat localhost latency measurements as service-level objectives.
+The test framework is Node's built-in `node:test` with `tsx`; Jest and PyTest are not configured in this repository. Coverage includes the database-backed integration suites. Do not treat localhost latency measurements as service-level objectives.
+
+**Launch status:** Build, typecheck, and live database-backed tests pass in this Codespace, but production launch is not yet verified. Before handling live orders, run the suite against the deployment's PostgreSQL 16/PostGIS and Redis 7-compatible managed services and complete the staging, provider sandbox, backup/restore, proxy, and independent security checks below.
 
 ## Partner Provisioning
 
