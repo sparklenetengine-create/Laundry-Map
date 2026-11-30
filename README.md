@@ -2,7 +2,7 @@
 
 **Neighborhood laundry, from pickup to doorstep.**
 
-Laundry Map is a multi-persona laundry marketplace for the Karu–Mararaba–Nyanya–Nasarawa–Abuja corridor in Nigeria. Customers choose local laundry services and arrange pickup and delivery. Vendors accept and process orders. Couriers handle both delivery legs with live order tracking.
+Laundry Map is a multi-persona laundry marketplace for the Karu–Mararaba–Nyanya–Lugbe–Utako–Garki–Wuse–Maitama–Kubwa–Gwarinpa corridor in Nigeria. Customers choose local laundry services and arrange pickup and delivery. Vendors accept and process orders. Couriers handle both delivery legs with live order tracking.
 
 This repository is an npm-workspaces monorepo. It includes a Next.js Progressive Web App, an Express and Socket.IO API, PostgreSQL with PostGIS, Redis, Docker Compose, and a GitHub Codespaces development container.
 
@@ -32,7 +32,7 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Customer, vendor, and courier workspaces in one responsive PWA (`/customer`, `/vendor`, and `/courier`), plus an isolated operations portal at `/ops-admin` with sign-in at `/ops-admin/login`.
 - Wash & Fold, Dry Cleaning, and Ironing services with vendor-specific catalog pricing.
 - Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
-- Interactive zone-focused map for Karu, Mararaba, Nyanya, Nasarawa, and Abuja, with live vendor prices and subscribed courier locations.
+- Interactive zone-focused map for Karu, Mararaba, Nyanya, Lugbe, Utako, Garki, Wuse, Maitama, Kubwa, and Gwarinpa, with live vendor prices and subscribed courier locations.
 - Transactional order creation, status history, server-calculated commission, and row-locked state transitions.
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
@@ -40,7 +40,8 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 - Admin sign-in and portal routes are excluded from indexing and omitted from public persona navigation. Admin APIs verify the JWT `ADMIN` role on every request.
 - Operations tools for platform metrics, account search/status, vendor approval/operating hours/catalog prices, courier verification/availability, order/refund review, and corridor settings.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
-- Opt-in courier location sharing, network-only API requests, and an offline-resilient PWA shell.
+- Opt-in courier location sharing persisted through REST and broadcast through Socket.IO, with periodic REST polling fallback and an offline-resilient PWA shell.
+- Plus Jakarta Sans, Inter, and JetBrains Mono typography with tabular numeric display for prices, IDs, distances, and timers.
 - Customer, vendor, and courier registration through the role-aware account form; vendors and couriers remain gated until operations approval.
 
 ## System Architecture
@@ -168,6 +169,8 @@ npm run dev
 
 The backend loads `backend/.env`; Next.js loads `frontend/.env.local`. Apply pending schema changes with `npm run migrate:dev -w @laundry-map/backend` after the database is available. To stop the data services, run `docker compose --profile development down`. The named database volume persists across restarts. The image initialization scripts seed only a new, empty data directory; later schema changes use the migration runner.
 
+To create local test accounts after migrations, set `SEED_PASSWORD` in `backend/.env` (minimum 12 characters) and run `npm run seed -w @laundry-map/backend`. The script is disabled in production and idempotently creates `customer@laundry-map.test`, `vendor@laundry-map.test`, `courier@laundry-map.test`, and `admin@laundry-map.test` using that local password.
+
 > `docker compose down -v` deletes the persistent database and Redis volumes. Use it only when you intentionally want to erase local data and reload the seed.
 
 ### Workspace Commands
@@ -192,10 +195,13 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `JWT_EXPIRES_IN` | API | JWT lifetime; defaults to `12h`. |
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
 | `CORS_ORIGIN` | API | Additional comma-separated browser origins; HTTPS is mandatory in production. `https://laundry-map-alpha.vercel.app` is explicitly allowed alongside configured origins. |
+| `ALLOWED_ORIGINS` | API | Comma-separated CORS allowlist. HTTPS Vercel preview subdomains, the deployed Laundry Map frontend, and localhost development are included by default. |
 | `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
-| `DATABASE_SSL` | API | Must be `true` in production; certificate validation is enabled. |
+| `DATABASE_SSL` | API | Must be `true` in production; Supabase PostgreSQL connections use TLS with pooler-compatible certificate handling. |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | API | Optional server-side Supabase project credentials; PostgreSQL persistence currently uses `pg` and `DATABASE_URL`, so never expose the service-role key to the browser. |
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
 | `NEXT_PUBLIC_API_URL` | Web and API | Required public API URL; HTTPS is mandatory in production and it is embedded at web build time. |
+| `NEXT_PUBLIC_SOCKET_URL` | Web | Optional Socket.IO origin; defaults to `NEXT_PUBLIC_API_URL`. |
 | `PAYSTACK_SECRET_KEY` | API | Environment-store secret for Paystack initialization and HMAC-SHA512 webhook verification. |
 | `PAYSTACK_WEBHOOK_SECRET` | API | Optional separate Paystack webhook secret; falls back to `PAYSTACK_SECRET_KEY`. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | Web | Safe Paystack public/test key embedded in the frontend when popup checkout is used. |

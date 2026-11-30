@@ -51,6 +51,15 @@ test('Render health endpoint returns the canonical status response', async () =>
   assert.deepEqual(await response.json(), { status: 'ok' });
 });
 
+test('/api/health reports database connectivity and a timestamp', async () => {
+  const response = await fetch(`${apiUrl}/api/health`);
+  assert.ok([200, 503].includes(response.status));
+  const payload = await response.json() as { status: string; db: string; timestamp: string };
+  assert.match(payload.timestamp, /^\d{4}-\d\d-\d\dT/);
+  if (response.status === 200) assert.deepEqual(payload, { status: 'ok', db: 'connected', timestamp: payload.timestamp });
+  else assert.deepEqual(payload, { status: 'unavailable', db: 'disconnected', timestamp: payload.timestamp });
+});
+
 test('malformed JSON request bodies return a structured client error', async () => {
   const response = await fetch(`${apiUrl}/api/auth/register`, {
     method: 'POST',
@@ -142,6 +151,26 @@ test('preflight permits the deployed frontend origin and pending partners cannot
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://laundry-map-alpha.vercel.app');
   assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/);
+  assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /authorization/i);
+
+  const previewPreflight = await fetch(`${apiUrl}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://laundry-map-git-main.vercel.app',
+      'Access-Control-Request-Method': 'POST',
+    },
+  });
+  assert.equal(previewPreflight.status, 204);
+  assert.equal(previewPreflight.headers.get('access-control-allow-origin'), 'https://laundry-map-git-main.vercel.app');
+
+  const rejectedOrigin = await fetch(`${apiUrl}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://unrelated.example.com',
+      'Access-Control-Request-Method': 'POST',
+    },
+  });
+  assert.equal(rejectedOrigin.headers.get('access-control-allow-origin'), null);
 
   const pendingVendorToken = jwt.sign(
     { role: 'VENDOR', registrationPending: true },

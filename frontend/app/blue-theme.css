@@ -8,12 +8,46 @@
   --green: #1d4ed8;
   --lime: #dbeafe;
   --coral: #2563eb;
+  --cobalt: #0052ff;
 }
 
 body,
 .app-shell {
   background: #ffffff;
   color: #172554;
+  font-family: var(--font-inter), sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+body {
+  --font-display: var(--font-plus-jakarta);
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-jetbrains);
+  --serif: var(--font-display), sans-serif;
+  --sans: var(--font-sans), sans-serif;
+  --mono: var(--font-mono), monospace;
+}
+
+.service-price,
+.partner-rating,
+.partner-distance,
+.timer,
+.order-id,
+.ngn,
+.eta,
+.wallet-balance,
+.distance {
+  font-family: var(--font-mono), monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-line strong,
+.order-row strong,
+.vendor-catalog strong,
+.admin-metrics em,
+.delivery-code {
+  font-family: var(--font-mono), monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .brand,
@@ -29,7 +63,7 @@ body,
 }
 
 .primary-link {
-  background: #1d4ed8;
+  background: var(--cobalt);
   color: #ffffff;
 }
 
@@ -38,7 +72,7 @@ body,
 .solid-button,
 .auth-form .solid-button,
 .vendor-order > .solid-button {
-  background: #1d4ed8;
+  background: var(--cobalt);
   color: #ffffff;
 }
 

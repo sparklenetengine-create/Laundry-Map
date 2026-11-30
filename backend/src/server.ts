@@ -1,4 +1,4 @@
-import cors from 'cors';
+import cors, { type CorsOptions } from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { ParamsDictionary } from 'express-serve-static-core';
 import rateLimit from 'express-rate-limit';
@@ -23,15 +23,20 @@ import { formatKoboAsNaira, insertBalancedLedgerPair } from './marketplace.js';
 const app = express();
 const httpServer = createServer(app);
 const jwtSecret = config.JWT_SECRET;
-const allowedOrigins = config.WEB_ORIGIN;
+const corsOptions: CorsOptions = {
+  origin: (origin, callback) => callback(null, config.isAllowedOrigin(origin)),
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+};
 app.set('trust proxy', config.TRUST_PROXY);
 const io = new Server(httpServer, {
-  cors: { origin: allowedOrigins, credentials: true },
+  cors: corsOptions,
   transports: config.socketTransports,
   cookie: config.production ? { name: 'io', httpOnly: true, sameSite: 'none', secure: true } : false,
   allowRequest: (request, callback) => {
     const origin = request.headers.origin;
-    callback(null, !origin || allowedOrigins.includes(origin));
+    callback(null, config.isAllowedOrigin(origin));
   },
 });
 const isTestEnvironment = process.env.NODE_ENV === 'test';
@@ -110,7 +115,8 @@ io.on('connection', (socket) => {
 });
 
 app.use(helmet());
-app.use(cors({ origin: allowedOrigins, credentials: true }));
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 async function receivePaymentWebhook(provider: 'PAYSTACK' | 'FLUTTERWAVE', req: Request, res: Response) {
   if (!Buffer.isBuffer(req.body)) return res.sendStatus(400);
   const verified = provider === 'PAYSTACK'
@@ -195,6 +201,14 @@ async function recordAdminAudit(
 
 app.get('/health/live', (_req, res) => res.json({ status: 'ok' }));
 app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/api/health', asyncHandler(async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.status(200).json({ status: 'ok', db: 'connected', timestamp: new Date().toISOString() });
+  } catch {
+    res.status(503).json({ status: 'unavailable', db: 'disconnected', timestamp: new Date().toISOString() });
+  }
+}));
 app.get('/health/ready', asyncHandler(async (_req, res) => {
   try {
     await Promise.all([pool.query('SELECT 1'), redis.ping()]);
@@ -497,7 +511,7 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
         amount: amountKobo,
         reference,
         currency: 'NGN',
-        callback_url: `${allowedOrigins[0]}/?order_id=${parsed.data.orderId}`,
+        callback_url: `${config.paymentRedirectOrigin}/?order_id=${parsed.data.orderId}`,
         metadata: {
           orderId: parsed.data.orderId,
           source: 'Laundry-Map',
@@ -513,7 +527,7 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
           },
         } : {}),
       }
-    : { tx_ref: reference, amount: formatKoboAsNaira(BigInt(amountKobo)), currency: 'NGN', redirect_url: `${allowedOrigins[0]}/?order_id=${parsed.data.orderId}`, customer: { email: customerEmail }, customizations: { title: 'Laundry Map', description: `Laundry order ${parsed.data.orderId}` } };
+    : { tx_ref: reference, amount: formatKoboAsNaira(BigInt(amountKobo)), currency: 'NGN', redirect_url: `${config.paymentRedirectOrigin}/?order_id=${parsed.data.orderId}`, customer: { email: customerEmail }, customizations: { title: 'Laundry Map', description: `Laundry order ${parsed.data.orderId}` } };
   let response: globalThis.Response;
   let result: { status?: boolean | string; data?: { authorization_url?: string; access_code?: string; link?: string } };
   try {
@@ -705,6 +719,27 @@ app.post('/api/vendor/orders/:id/accept', authenticate, asyncHandler(async (req:
 app.get('/api/courier/jobs', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
   res.json(await listCourierJobs(req.user.id));
+}));
+
+app.post('/api/couriers/location', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
+  const parsed = z.object({
+    orderId: z.string().uuid(),
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid courier location' });
+  const order = await getOrderForActor(parsed.data.orderId, req.user.id, 'COURIER');
+  if (!order) return res.status(404).json({ error: 'Assigned order not found' });
+  await pool.query(
+    `INSERT INTO courier_locations (courier_id, order_id, location, recorded_at)
+     VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, NOW())
+     ON CONFLICT (courier_id, order_id) DO UPDATE
+     SET location = EXCLUDED.location, recorded_at = NOW()`,
+    [req.user.id, parsed.data.orderId, parsed.data.longitude, parsed.data.latitude],
+  );
+  io.to(`order:${parsed.data.orderId}`).emit('driver:location', parsed.data);
+  res.json({ ok: true });
 }));
 
 app.post('/api/courier/jobs/:id/complete', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {

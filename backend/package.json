@@ -7,6 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "migrate": "node dist/migrate.js",
     "migrate:dev": "tsx src/migrate.ts",
+    "seed": "tsx src/scripts/seed.ts",
     "provision:partner": "tsx src/provision-partner.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",

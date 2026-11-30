@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { ArrowDownRight, ArrowUpRight, Check, Clock3, LocateFixed, LogIn, LogOut, MapPin, PackageCheck, Shirt, Sparkles, Truck, WashingMachine } from 'lucide-react';
 import Brand from './components/Brand';
-import { fetchApi, getApiBaseUrl } from './api-client';
+import { fetchApi, getApiBaseUrl, getSocketBaseUrl } from './api-client';
 import { corridorZones } from './corridor';
 
 const serviceLabels: Record<string, string> = { WASH_AND_FOLD: 'Wash & fold', DRY_CLEANING: 'Dry cleaning', IRONING: 'Ironing' };
@@ -205,6 +205,19 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   }, []);
 
   useEffect(() => {
+    const onSessionExpired = () => {
+      setToken('');
+      setUser(null);
+      setOrders([]);
+      setJobs([]);
+      setCatalog(null);
+      setNotice('Your session expired. Sign in again to continue.');
+    };
+    window.addEventListener('laundry-map:session-expired', onSessionExpired);
+    return () => window.removeEventListener('laundry-map:session-expired', onSessionExpired);
+  }, []);
+
+  useEffect(() => {
     try {
       getApiBaseUrl();
     } catch (error) {
@@ -263,14 +276,14 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     if (!token || !user) return;
     if (user.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL') return;
     if (user.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL') return;
-    let apiOrigin: string;
+    let socketOrigin: string;
     try {
-      apiOrigin = getApiBaseUrl();
+      socketOrigin = getSocketBaseUrl();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The API URL is not configured.');
       return;
     }
-    const connection = io(apiOrigin, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
+    const connection = io(socketOrigin, { auth: { token }, transports: ['websocket', 'polling'], withCredentials: true });
     connection.on('connect_error', () => setNotice('Live connection unavailable. Refresh to reconnect.'));
     connection.on('order:status', (event: { id: string; status?: string; paymentStatus?: string; paymentReconciliationRequired?: boolean }) => {
       setOrders((current) => current.map((order) => {
@@ -324,6 +337,28 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     if (!token || !user) return;
     if (user.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL') return;
     if (user.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL') return;
+    const refresh = () => {
+      if (user.role === 'CUSTOMER') {
+        request<Order[]>('/api/orders', token)
+          .then((items) => setOrders((current) => items.map((order) => ({
+            ...order,
+            deliveryOtp: current.find((item) => item.id === order.id)?.deliveryOtp ?? order.deliveryOtp,
+          }))))
+          .catch((error: Error) => setNotice(error.message));
+      } else if (user.role === 'VENDOR') {
+        request<Order[]>('/api/vendor/orders', token).then(setOrders).catch((error: Error) => setNotice(error.message));
+      } else if (user.role === 'COURIER') {
+        request<Job[]>('/api/courier/jobs', token).then(setJobs).catch((error: Error) => setNotice(error.message));
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    return () => window.clearInterval(timer);
+  }, [token, user]);
+
+  useEffect(() => {
+    if (!token || !user) return;
+    if (user.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL') return;
+    if (user.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL') return;
     if (user.role === 'CUSTOMER') request<Order[]>('/api/orders', token).then((items) => setOrders(items.map((order) => ({
       ...order,
       deliveryOtp: sessionStorage.getItem(`laundryMapOtp:${order.id}`) ?? order.deliveryOtp ?? undefined,
@@ -341,7 +376,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   }, [socket, orders]);
 
   useEffect(() => {
-    if (!sharingLocation || !socket || user?.role !== 'COURIER') return;
+    if (!sharingLocation || user?.role !== 'COURIER') return;
     const activeJobs = jobs.filter((job) => job.assigned_to_me && job.status !== 'DELIVERED');
     if (!activeJobs.length) return;
     if (!navigator.geolocation) {
@@ -353,17 +388,22 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     const watchId = navigator.geolocation.watchPosition((position) => {
       if (Date.now() - lastSentAt < 3000) return;
       lastSentAt = Date.now();
-      activeJobs.forEach((job) => socket.emit('driver:location', {
-        orderId: job.id,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      }));
+      activeJobs.forEach((job) => {
+        request<{ ok: boolean }>('/api/couriers/location', token, {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: job.id,
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          }),
+        }).catch((error: Error) => setNotice(error.message));
+      });
     }, (error) => {
       setNotice(`Location sharing stopped: ${error.message}`);
       setSharingLocation(false);
     }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [sharingLocation, socket, user?.role, jobs]);
+  }, [sharingLocation, token, user?.role, jobs]);
 
   function choosePersona(value: Persona) {
     setPersona(value);
@@ -588,8 +628,8 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       </nav>
 
       {persona === 'customer' && user?.role === 'CUSTOMER' && <label className="field-label payment-provider-control" htmlFor="payment-provider">Payment provider <select id="payment-provider" value={paymentProvider} onChange={(event) => setPaymentProvider(event.target.value as 'PAYSTACK' | 'FLUTTERWAVE')}><option value="PAYSTACK">Paystack</option><option value="FLUTTERWAVE">Flutterwave</option></select></label>}
-      {persona === 'customer' && user?.role === 'CUSTOMER' && orders.filter((order) => order.status === 'CREATED' && order.payment_status === 'FAILED' && !order.payment_reconciliation_required).map((order) => <button className="text-button" key={`retry-${order.id}`} disabled={busy} onClick={() => void retryCheckout(order.id)}>Retry payment for order #{order.id.slice(0, 8)}</button>)}
-      {persona === 'customer' && orders.filter((order) => ['CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP'].includes(order.status) && order.payment_status !== 'PAID').map((order) => <button className="text-button" key={`cancel-${order.id}`} onClick={() => updateOrder(order.id, 'CANCELLED')}>Cancel order #{order.id.slice(0, 8)}</button>)}
+      {persona === 'customer' && user?.role === 'CUSTOMER' && orders.filter((order) => order.status === 'CREATED' && order.payment_status === 'FAILED' && !order.payment_reconciliation_required).map((order) => <button className="text-button" key={`retry-${order.id}`} disabled={busy} onClick={() => void retryCheckout(order.id)}>Retry payment for order <span className="order-id">#{order.id.slice(0, 8)}</span></button>)}
+      {persona === 'customer' && orders.filter((order) => ['CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP'].includes(order.status) && order.payment_status !== 'PAID').map((order) => <button className="text-button" key={`cancel-${order.id}`} onClick={() => updateOrder(order.id, 'CANCELLED')}>Cancel order <span className="order-id">#{order.id.slice(0, 8)}</span></button>)}
 
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
 
@@ -618,7 +658,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                 <span className="order-symbol"><PackageCheck size={18} /></span>
                 <span className="order-info">
                   <strong>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || 'Laundry order'}</strong>
-                  <small>#{order.id.slice(0, 8)} · {statusLabels[order.status] ?? order.status}</small>
+                  <small><span className="order-id">#{order.id.slice(0, 8)}</span> · {statusLabels[order.status] ?? order.status}</small>
                   {order.deliveryOtp && order.status !== 'DELIVERED' && <div className="delivery-otp-card" aria-label="Six-digit delivery code">
                     <small>SHOW YOUR COURIER</small>
                     <strong>{order.deliveryOtp.split('').map((digit, index) => <span key={`${index}-${digit}`}>{digit}</span>)}</strong>
@@ -630,9 +670,9 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                     </span>)}
                   </div>}
                   {Number.isFinite(subtotalKobo) && Number.isFinite(deliveryFeeKobo) && Number.isFinite(totalKobo) && <div className="order-cost-breakdown" aria-label="Order price breakdown">
-                    <span>Care subtotal <strong>{naira(subtotalKobo)}</strong></span>
-                    <span>Pickup and delivery <strong>{naira(deliveryFeeKobo)}</strong></span>
-                    <span>Total <strong>{naira(totalKobo)}</strong></span>
+                    <span>Care subtotal <strong className="ngn">{naira(subtotalKobo)}</strong></span>
+                    <span>Pickup and delivery <strong className="ngn">{naira(deliveryFeeKobo)}</strong></span>
+                    <span>Total <strong className="ngn">{naira(totalKobo)}</strong></span>
                   </div>}
                   {locations[order.id] && <a className="live-location" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${locations[order.id].latitude},${locations[order.id].longitude}`}><span className="live-dot" /> Courier location · view map</a>}
                   {order.history?.length ? <div className="order-history">{order.history.map((entry, index) => <span className={entry.status === order.status ? 'history-step current' : 'history-step'} key={`${entry.status}-${index}`}><i />{statusLabels[entry.status] ?? entry.status}<small>{new Date(entry.at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small></span>)}</div> : null}
@@ -690,7 +730,7 @@ function VendorOrder({ order, onAccept, onUpdate }: { order: Order; onAccept: (i
     return () => window.clearInterval(timer);
   }, [order.created_at]);
   const nextStatus = order.status === 'AT_LAUNDROMAT' ? 'PROCESSING' : order.status === 'PROCESSING' ? 'READY_FOR_DELIVERY' : null;
-  return <article className="vendor-order"><div className="dispatch-top"><span className="eyebrow">ORDER {order.id.slice(0, 8).toUpperCase()}</span>{!order.vendor_accepted_at ? <span className={`timer ${seconds < 30 ? 'urgent' : ''}`}><Clock3 size={14} /> {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span> : <span className="status-pill">ACCEPTED</span>}</div><h3>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || statusLabels[order.status]}</h3><p className="vendor-order-meta">{order.pickup_address ?? 'Customer pickup requested'} · {statusLabels[order.status]}</p>{order.status === 'CREATED' && !order.vendor_accepted_at && <button className="solid-button" disabled={seconds === 0} onClick={() => onAccept(order.id)}>{seconds === 0 ? 'Acceptance window closed' : 'Accept order'}<ArrowUpRight size={15} /></button>}{nextStatus && <button className="solid-button" onClick={() => onUpdate(order.id, nextStatus)}>{nextStatus === 'PROCESSING' ? 'Start care' : 'Ready for delivery'}<ArrowUpRight size={15} /></button>}</article>;
+  return <article className="vendor-order"><div className="dispatch-top"><span className="eyebrow order-id">ORDER {order.id.slice(0, 8).toUpperCase()}</span>{!order.vendor_accepted_at ? <span className={`timer ${seconds < 30 ? 'urgent' : ''}`}><Clock3 size={14} /> {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span> : <span className="status-pill">ACCEPTED</span>}</div><h3>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || statusLabels[order.status]}</h3><p className="vendor-order-meta">{order.pickup_address ?? 'Customer pickup requested'} · {statusLabels[order.status]}</p>{order.status === 'CREATED' && !order.vendor_accepted_at && <button className="solid-button" disabled={seconds === 0} onClick={() => onAccept(order.id)}>{seconds === 0 ? 'Acceptance window closed' : 'Accept order'}<ArrowUpRight size={15} /></button>}{nextStatus && <button className="solid-button" onClick={() => onUpdate(order.id, nextStatus)}>{nextStatus === 'PROCESSING' ? 'Start care' : 'Ready for delivery'}<ArrowUpRight size={15} /></button>}</article>;
 }
 
 function DeliveryConfirm({ onConfirm }: { onConfirm: (otp: string) => Promise<void> }) {

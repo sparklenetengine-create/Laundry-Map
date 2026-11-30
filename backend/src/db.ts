@@ -6,13 +6,17 @@ loadBackendEnvironment();
 
 const { Pool } = pg;
 const databaseConfig = validateDatabaseEnvironment();
+const databaseHostname = new URL(databaseConfig.DATABASE_URL).hostname;
+const isSupabaseDatabase = databaseHostname.endsWith('.supabase.co') || databaseHostname.endsWith('.pooler.supabase.com');
 
 export const pool = new Pool({
   connectionString: databaseConfig.DATABASE_URL,
   max: 20,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
-  ssl: databaseConfig.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
+  ssl: databaseConfig.DATABASE_SSL === 'true'
+    ? { rejectUnauthorized: !isSupabaseDatabase }
+    : undefined,
 });
 
 pool.on('error', (error) => {

@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 0.0.0.0",
-    "test": "tsx --test app/page.test.tsx public/sw.test.ts",
+    "test": "tsx --test app/page.test.tsx app/api-client.test.ts public/sw.test.ts",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0",
     "typecheck": "tsc --noEmit"

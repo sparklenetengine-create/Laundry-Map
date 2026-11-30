@@ -25,7 +25,10 @@ const partnerRegistrationSchema = z.object({
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
   vehicleType: z.string().trim().min(2).max(60).optional(),
-  serviceZone: z.enum(['Karu', 'Mararaba', 'Nyanya', 'Nasarawa', 'Abuja']).optional(),
+  serviceZone: z.enum([
+    'Karu', 'Mararaba', 'Nyanya', 'Lugbe', 'Utako', 'Garki', 'Wuse', 'Maitama', 'Kubwa', 'Gwarinpa',
+    'Nasarawa', 'Abuja',
+  ]).optional(),
 });
 
 function registrationToken(user: { id: string; role: string }, secret: string, expiresIn: string) {
