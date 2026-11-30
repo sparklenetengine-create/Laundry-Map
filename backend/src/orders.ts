@@ -7,7 +7,7 @@ import { canTransitionOrder, type OrderStatus } from './order-state-machine.js';
 import { calculateOrderSplit, insertBalancedLedgerPair } from './marketplace.js';
 
 export interface OrderItemInput {
-  service: 'WASH_AND_FOLD' | 'DRY_CLEANING' | 'IRONING';
+  service: 'WASH_AND_FOLD' | 'EXPRESS_6H' | 'DRY_CLEANING' | 'DUVET_BEDDING' | 'IRONING' | 'IRONING_ONLY';
   quantity: number;
 }
 
@@ -62,11 +62,12 @@ export async function createOrder(input: CreateOrderInput) {
   const deliveryOtpHash = await bcrypt.hash(deliveryOtp, 12);
   const deliveryOtpEncrypted = encryptDeliveryOtp(deliveryOtp);
   return inTransaction(async (client) => {
-    const vendor = await client.query<{ id: string; commission_basis_points: number }>(
-      'SELECT id, commission_basis_points FROM vendors WHERE id = $1 AND is_active = TRUE FOR SHARE',
+    const vendor = await client.query<{ id: string; commission_basis_points: number; capacity_status: string }>(
+      'SELECT id, commission_basis_points, capacity_status FROM vendors WHERE id = $1 AND is_active = TRUE FOR SHARE',
       [input.vendorId],
     );
     if (!vendor.rowCount) throw new Error('VENDOR_NOT_FOUND');
+    if (vendor.rows[0].capacity_status === 'CLOSED') throw new Error('VENDOR_CLOSED');
 
     const priceResult = await client.query<{ service: OrderItemInput['service']; price_kobo: string }>(
       'SELECT service, price_kobo FROM vendor_service_prices WHERE vendor_id = $1 AND service = ANY($2::laundry_service[])',
@@ -468,6 +469,10 @@ export async function assignCourier(orderId: string, courierId: string) {
     const nextStatus: OrderStatus = order.status === 'CREATED' ? 'DRIVER_ASSIGNED_FOR_PICKUP' : 'DRIVER_ASSIGNED_FOR_DROPOFF';
     await client.query('UPDATE orders SET courier_id = $2, status = $3, updated_at = NOW() WHERE id = $1', [orderId, courierId, nextStatus]);
     await client.query('INSERT INTO order_status_history (order_id, status, changed_by) VALUES ($1, $2, $3)', [orderId, nextStatus, courierId]);
+    await client.query(
+      "UPDATE couriers SET availability_status = 'ON_DELIVERY', updated_at = NOW() WHERE user_id = $1",
+      [courierId],
+    );
     return { id: orderId, status: nextStatus, customerId: order.customer_id, courierId };
   });
 }
@@ -498,6 +503,10 @@ export async function completeDelivery(orderId: string, courierId: string, otp: 
     await client.query('UPDATE orders SET status = \'DELIVERED\', delivery_otp_hash = NULL, delivery_otp_encrypted = NULL, updated_at = NOW() WHERE id = $1', [orderId]);
     await client.query("INSERT INTO order_status_history (order_id, status, changed_by) VALUES ($1, 'DELIVERED', $2)", [orderId, courierId]);
     await client.query('DELETE FROM courier_locations WHERE order_id = $1', [orderId]);
+    await client.query(
+      "UPDATE couriers SET availability_status = 'AVAILABLE', updated_at = NOW() WHERE user_id = $1 AND availability_status = 'ON_DELIVERY'",
+      [courierId],
+    );
     const releaseReference = `ledger-release:${orderId}`;
     await insertBalancedLedgerPair(
       client, orderId, releaseReference, 'VENDOR_EARNING',
@@ -523,12 +532,12 @@ export async function completeDelivery(orderId: string, courierId: string, otp: 
 
 export async function listVendors(latitude: number, longitude: number) {
   const result = await pool.query(
-    `SELECT v.id, v.business_name, v.address,
+    `SELECT v.id, v.business_name, v.address, v.capacity_status AS "capacityStatus",
             ST_Y(v.location::geometry) AS latitude, ST_X(v.location::geometry) AS longitude,
             ROUND(ST_Distance(v.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography)) AS distance_meters,
             json_agg(json_build_object('service', p.service, 'priceKobo', p.price_kobo) ORDER BY p.service) AS services
      FROM vendors v JOIN vendor_service_prices p ON p.vendor_id = v.id
-     WHERE v.is_active = TRUE
+     WHERE v.is_active = TRUE AND v.capacity_status != 'CLOSED'
      GROUP BY v.id
      ORDER BY v.location <-> ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
      LIMIT 30`,

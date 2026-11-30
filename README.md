@@ -30,15 +30,17 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 ## Capabilities
 
 - Customer, vendor, and courier workspaces in one responsive PWA (`/customer`, `/vendor`, and `/courier`), plus an isolated operations portal at `/ops-admin` with sign-in at `/ops-admin/login`.
-- Wash & Fold, Dry Cleaning, and Ironing services with vendor-specific catalog pricing.
+- Wash & Fold, Express 6h, Dry Cleaning, Duvet & Bedding, and Ironing services with vendor-specific NGN catalog pricing and quantities.
 - Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
-- Interactive zone-focused map for Karu, Mararaba, Nyanya, Lugbe, Utako, Garki, Wuse, Maitama, Kubwa, and Gwarinpa, with live vendor prices and subscribed courier locations.
+- Interactive zone-focused map for Karu, Mararaba, Nyanya, Lugbe, Utako, Garki, Wuse, Maitama, Kubwa, Gwarinpa, Nasarawa, and Abuja, with live vendor prices and subscribed courier locations.
 - Transactional order creation, status history, server-calculated commission, and row-locked state transitions.
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
 - Operations-only refund confirmation for paid orders awaiting reconciliation, with a transactional audit record.
 - Admin sign-in and portal routes are excluded from indexing and omitted from public persona navigation. Admin APIs verify the JWT `ADMIN` role on every request.
 - Operations tools for platform metrics, account search/status, vendor approval/operating hours/catalog prices, courier verification/availability, order/refund review, and corridor settings.
+- Vendor storefront capacity controls and self-managed rate cards; courier online/offline and persisted location controls with role-specific payout ledgers.
+- Protected operations tools for manual courier assignment, payment webhook/reconciliation logs, and dispute resolution.
 - JWT-authenticated Socket.IO events with Redis adapter support for multi-instance fan-out.
 - Opt-in courier location sharing persisted through REST and broadcast through Socket.IO, with periodic REST polling fallback and an offline-resilient PWA shell.
 - Plus Jakarta Sans, Inter, and JetBrains Mono typography with tabular numeric display for prices, IDs, distances, and timers.
@@ -257,6 +259,7 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `POST /api/auth/register` | Public | Register a customer, vendor (`role`, business details, and corridor coordinates), or courier (`role`, vehicle type, and service zone); returns a signed JWT and profile. Partner JWTs are marked pending and cannot access protected APIs before approval. |
 | `POST /api/auth/login` | Public | Authenticate a customer, vendor, courier, or administrator; the operations UI accepts only `ADMIN` accounts |
 | `GET /api/vendors?latitude=...&longitude=...` | Public | Find nearby active vendors and services |
+| `GET /api/pricing` | Public | Read the configured NGN pickup/delivery fee |
 | `POST /api/orders` | Customer JWT | Create order with server-side catalog pricing |
 | `GET /api/orders` | Customer JWT | List customer's orders and timeline |
 | `GET /api/orders/:id` | Participant JWT | Read an order visible to the caller |
@@ -271,14 +274,20 @@ All routes are served from the API origin. Routes marked **JWT** require `Author
 | `GET/PATCH /api/admin/vendors`, `/api/admin/vendors/:id/status` | Admin JWT | Approve or suspend vendors and manage operating controls |
 | `GET/PATCH /api/admin/couriers`, `/api/admin/couriers/:id/status` | Admin JWT | Verify or suspend couriers and inspect availability |
 | `GET /api/admin/orders`, `/api/admin/refunds` | Admin JWT | Inspect order histories, reconciliation cases, and confirmed refunds |
+| `GET /api/admin/payments`, `GET/PATCH /api/admin/disputes` | Admin JWT | Inspect webhook/reconciliation logs and resolve customer disputes |
+| `POST /api/admin/orders/:id/assign` | Admin JWT | Manually assign an eligible paid order to a courier account |
 | `GET/PUT /api/admin/settings`, `/api/admin/settings/:key` | Admin JWT | Manage platform settings and the Karu-Mararaba corridor |
 | `PUT /api/admin/pricing/:vendorId/:service` | Admin JWT | Update vendor catalog pricing in whole NGN; the API converts and stores integer kobo |
 | `GET /api/vendor/orders` | Vendor JWT | List paid vendor orders |
 | `GET /api/vendor/catalog` | Vendor JWT | Inspect the signed-in vendor's catalog and integer-kobo prices |
+| `PUT/DELETE /api/vendor/catalog/:service`, `PATCH /api/vendor/status` | Vendor JWT | Edit NGN rates and set storefront capacity |
+| `GET /api/vendor/balance` | Vendor JWT | Read payout/escrow totals and ledger entries |
 | `POST /api/vendor/orders/:id/accept` | Vendor JWT | Accept within the response window |
 | `GET /api/courier/jobs` | Courier JWT | List eligible and assigned jobs |
 | `POST /api/courier/jobs/:id/accept` | Courier JWT | Claim an available dispatch |
 | `POST /api/courier/jobs/:id/complete` | Assigned courier JWT | Verify OTP and complete delivery |
+| `GET/PATCH /api/courier/status`, `POST /api/courier/location` | Courier JWT | Toggle availability and persist live presence coordinates |
+| `GET /api/courier/balance` | Courier JWT | Read earnings, pending escrow, and ledger entries |
 
 Order creation accepts `vendorId`, pickup/delivery addresses and coordinates, and `items` containing a `service` and integer `quantity`. Any client-supplied price is not used. Values are validated at the API boundary.
 
@@ -465,6 +474,7 @@ Implemented production controls:
 - The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT/OTP-encryption keys; it has no development credential fallback and does not start local database services.
 - `npm run migrate -w @laundry-map/backend` serializes deploys with a PostgreSQL advisory lock, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies each SQL migration transactionally, and rejects edits to already-applied migrations. Existing databases with the original `users` table are baselined at `001_init.sql`; new databases apply it before later migrations.
 - Migration `006_courier_service_zone.sql` adds the corridor service-zone field used by courier registration.
+- Migration `008_portal_features.sql` adds the expanded laundry service types, storefront capacity, courier presence, seed-order idempotency, and dispute tracking without modifying earlier migrations.
 - Payment webhook event IDs and payload hashes are stored transactionally. Reconciliation-required payments and cancellation races are recorded for operational follow-up.
 - Unaccepted paid orders are expired by a periodic worker, using row locks and reconciliation logging. The admin-only refund route records confirmation of a refund performed through the payment provider; provider refund execution is not automated.
 - CI provisions PostgreSQL/PostGIS and Redis, runs migrations and database-backed integration tests, and checks type safety, test coverage, and the production build.

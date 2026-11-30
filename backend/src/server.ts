@@ -17,7 +17,7 @@ import { isOrderStatus } from './order-state-machine.js';
 import { login, registerCourier, registerCustomer, registerVendor } from './auth.js';
 import { assignCourier, listCourierJobs, listVendors } from './orders.js';
 import { config } from './config.js';
-import { parsePaymentEvent, processPaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } from './payment-events.js';
+import { nairaToKobo, parsePaymentEvent, processPaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } from './payment-events.js';
 import { formatKoboAsNaira, insertBalancedLedgerPair } from './marketplace.js';
 
 const app = express();
@@ -340,6 +340,12 @@ app.get('/api/vendors', asyncHandler(async (req, res) => {
   res.json(await listVendors(parsed.data.latitude, parsed.data.longitude));
 }));
 
+app.get('/api/pricing', (_req, res) => {
+  const fee = process.env.COURIER_FEE_KOBO ?? '150000';
+  if (!/^\d+$/.test(fee) || !Number.isSafeInteger(Number(fee))) return res.status(503).json({ error: 'Delivery pricing is not configured' });
+  res.json({ deliveryFeeKobo: Number(fee), currency: 'NGN' });
+});
+
 app.get(['/api/bank/resolve', '/api/payments/bank/resolve'], authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   const accountNumber = typeof req.query.account_number === 'string' ? req.query.account_number : '';
   const bankCode = typeof req.query.bank_code === 'string' ? req.query.bank_code : '';
@@ -636,7 +642,7 @@ app.post('/api/orders', authenticate, asyncHandler(async (req: AuthenticatedRequ
     deliveryAddress: z.string().min(5).max(500),
     deliveryLatitude: z.number().min(-90).max(90),
     deliveryLongitude: z.number().min(-180).max(180),
-    items: z.array(z.object({ service: z.enum(['WASH_AND_FOLD', 'DRY_CLEANING', 'IRONING']), quantity: z.number().int().min(1).max(100) })).min(1).max(20),
+    items: z.array(z.object({ service: z.enum(['WASH_AND_FOLD', 'EXPRESS_6H', 'DRY_CLEANING', 'DUVET_BEDDING', 'IRONING', 'IRONING_ONLY']), quantity: z.number().int().min(1).max(100) })).min(1).max(20),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid order', details: parsed.error.flatten() });
@@ -646,6 +652,7 @@ app.post('/api/orders', authenticate, asyncHandler(async (req: AuthenticatedRequ
     return res.status(201).json(order);
   } catch (error) {
     if (error instanceof Error && error.message === 'VENDOR_NOT_FOUND') return res.status(404).json({ error: 'Vendor not found' });
+    if (error instanceof Error && error.message === 'VENDOR_CLOSED') return res.status(409).json({ error: 'This vendor is not accepting orders right now' });
     if (error instanceof Error && error.message === 'SERVICE_UNAVAILABLE') return res.status(409).json({ error: 'One or more selected services are no longer available' });
     if (error instanceof Error && error.message === 'INVALID_ORDER_TOTAL') return res.status(400).json({ error: 'Order total is invalid' });
     throw error;
@@ -687,9 +694,9 @@ app.get('/api/vendor/orders', authenticate, asyncHandler(async (req: Authenticat
 
 app.get('/api/vendor/catalog', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
-  const result = await pool.query<{ id: string; business_name: string; service: string; price_kobo: string }>(
-    `SELECT v.id, v.business_name, p.service, p.price_kobo
-     FROM vendors v JOIN vendor_service_prices p ON p.vendor_id = v.id
+  const result = await pool.query<{ id: string; business_name: string; service: string | null; price_kobo: string | null; capacity_status: string }>(
+    `SELECT v.id, v.business_name, v.capacity_status, p.service, p.price_kobo
+     FROM vendors v LEFT JOIN vendor_service_prices p ON p.vendor_id = v.id
      WHERE v.user_id = $1 ORDER BY p.service`,
     [req.user.id],
   );
@@ -697,8 +704,41 @@ app.get('/api/vendor/catalog', authenticate, asyncHandler(async (req: Authentica
   res.json({
     id: result.rows[0].id,
     business_name: result.rows[0].business_name,
-    services: result.rows.map(({ service, price_kobo }) => ({ service, priceKobo: Number(price_kobo) })),
+    capacityStatus: result.rows[0].capacity_status,
+    services: result.rows.filter(({ service, price_kobo }) => service && price_kobo).map(({ service, price_kobo }) => ({ service, priceKobo: Number(price_kobo) })),
   });
+}));
+
+app.put('/api/vendor/catalog/:service', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
+  const service = z.enum(['WASH_AND_FOLD', 'EXPRESS_6H', 'DRY_CLEANING', 'DUVET_BEDDING', 'IRONING', 'IRONING_ONLY']).safeParse(req.params.service);
+  const parsed = z.object({ priceNaira: z.number().positive().finite() }).safeParse(req.body);
+  if (!service.success || !parsed.success) return res.status(400).json({ error: 'Invalid service price' });
+  const priceKobo = nairaToKobo(parsed.data.priceNaira);
+  if (priceKobo === null) return res.status(400).json({ error: 'Price must be a positive NGN amount with no more than two decimal places' });
+  const result = await pool.query(
+    `INSERT INTO vendor_service_prices (vendor_id, service, price_kobo)
+     SELECT id, $2::laundry_service, $3 FROM vendors WHERE user_id = $1 AND approval_status = 'ACTIVE'
+     ON CONFLICT (vendor_id, service) DO UPDATE SET price_kobo = EXCLUDED.price_kobo
+     RETURNING service, price_kobo`,
+    [req.user.id, service.data, priceKobo],
+  );
+  if (!result.rows[0]) return res.status(403).json({ error: 'Vendor account is not active' });
+  res.json({ service: result.rows[0].service, priceKobo: Number(result.rows[0].price_kobo) });
+}));
+
+app.delete('/api/vendor/catalog/:service', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
+  const service = z.enum(['WASH_AND_FOLD', 'EXPRESS_6H', 'DRY_CLEANING', 'DUVET_BEDDING', 'IRONING', 'IRONING_ONLY']).safeParse(req.params.service);
+  if (!service.success) return res.status(400).json({ error: 'Invalid service' });
+  const result = await pool.query(
+    `DELETE FROM vendor_service_prices p USING vendors v
+     WHERE p.vendor_id = v.id AND v.user_id = $1 AND p.service = $2::laundry_service
+     RETURNING p.service`,
+    [req.user.id, service.data],
+  );
+  if (!result.rowCount) return res.status(404).json({ error: 'Service not found' });
+  res.json({ ok: true });
 }));
 
 app.post('/api/vendor/orders/:id/accept', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -740,6 +780,27 @@ app.post('/api/couriers/location', authenticate, asyncHandler(async (req: Authen
   );
   io.to(`order:${parsed.data.orderId}`).emit('driver:location', parsed.data);
   res.json({ ok: true });
+}));
+
+app.post('/api/courier/location', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
+  const parsed = z.object({
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid courier location' });
+  const result = await pool.query(
+    `INSERT INTO courier_presence (user_id, latitude, longitude, recorded_at)
+     SELECT $1, $2, $3, NOW()
+     WHERE EXISTS (SELECT 1 FROM couriers WHERE user_id = $1 AND verification_status = 'VERIFIED')
+     ON CONFLICT (user_id) DO UPDATE
+       SET latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude, recorded_at = NOW()
+     RETURNING user_id, latitude, longitude, recorded_at`,
+    [req.user.id, parsed.data.latitude, parsed.data.longitude],
+  );
+  if (!result.rows[0]) return res.status(403).json({ error: 'Courier account is not verified' });
+  io.to('role:ADMIN').emit('courier:presence', result.rows[0]);
+  res.json({ ok: true, recordedAt: result.rows[0].recorded_at });
 }));
 
 app.post('/api/courier/jobs/:id/complete', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -846,7 +907,7 @@ app.patch('/api/admin/users/:id/status', authenticate, asyncHandler(async (req: 
 app.get('/api/admin/vendors', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (!(await requireAdmin(req, res))) return;
   const result = await pool.query(
-    `SELECT v.id, v.business_name, v.address, v.approval_status, v.operating_hours, v.service_radius_meters,
+    `SELECT v.id, v.business_name, v.address, v.approval_status, v.capacity_status, v.operating_hours, v.service_radius_meters,
             v.is_active, v.user_id, u.full_name, u.email,
             (SELECT COALESCE(json_agg(json_build_object('service', p.service, 'priceKobo', p.price_kobo) ORDER BY p.service), '[]'::json)
              FROM vendor_service_prices p WHERE p.vendor_id = v.id) AS services
@@ -861,15 +922,17 @@ app.patch('/api/admin/vendors/:id/status', authenticate, asyncHandler(async (req
   const parsed = z.object({
     approvalStatus: z.enum(['PENDING_APPROVAL', 'ACTIVE', 'SUSPENDED']),
     operatingHours: z.record(z.string(), z.unknown()).optional(),
+    capacityStatus: z.enum(['OPEN', 'BUSY', 'CLOSED']).optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid vendor status' });
   const result = await pool.query(
     `UPDATE vendors SET approval_status = $2,
        is_active = $2 = 'ACTIVE',
        operating_hours = COALESCE($3::JSONB, operating_hours),
+       capacity_status = COALESCE($4, capacity_status),
        updated_at = NOW() WHERE id = $1
-     RETURNING id, user_id, business_name, approval_status, operating_hours, is_active`,
-    [String(req.params.id), parsed.data.approvalStatus, parsed.data.operatingHours ? JSON.stringify(parsed.data.operatingHours) : null],
+     RETURNING id, user_id, business_name, approval_status, operating_hours, is_active, capacity_status`,
+    [String(req.params.id), parsed.data.approvalStatus, parsed.data.operatingHours ? JSON.stringify(parsed.data.operatingHours) : null, parsed.data.capacityStatus ?? null],
   );
   if (!result.rows[0]) return res.status(404).json({ error: 'Vendor not found' });
   await recordAdminAudit(req.user!.id, 'vendor.status.change', 'vendor', String(req.params.id), parsed.data, req);
@@ -978,16 +1041,18 @@ app.patch('/api/vendor/status', authenticate, asyncHandler(async (req: Authentic
   const parsed = z.object({
     operatingHours: z.record(z.string(), z.unknown()).optional(),
     serviceRadiusMeters: z.number().int().min(1000).max(100000).optional(),
+    capacityStatus: z.enum(['OPEN', 'BUSY', 'CLOSED']).optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid vendor controls' });
   const result = await pool.query(
     `UPDATE vendors SET
        operating_hours = COALESCE($2::JSONB, operating_hours),
        service_radius_meters = COALESCE($3, service_radius_meters),
+       capacity_status = COALESCE($4, capacity_status),
        updated_at = NOW()
      WHERE user_id = $1 AND approval_status = 'ACTIVE'
-     RETURNING approval_status, operating_hours, service_radius_meters`,
-    [req.user.id, parsed.data.operatingHours ? JSON.stringify(parsed.data.operatingHours) : null, parsed.data.serviceRadiusMeters ?? null],
+     RETURNING approval_status, operating_hours, service_radius_meters, capacity_status`,
+    [req.user.id, parsed.data.operatingHours ? JSON.stringify(parsed.data.operatingHours) : null, parsed.data.serviceRadiusMeters ?? null, parsed.data.capacityStatus ?? null],
   );
   if (!result.rows[0]) return res.status(403).json({ error: 'Vendor account is not active' });
   res.json(result.rows[0]);
@@ -1128,7 +1193,7 @@ app.post('/api/admin/payouts/:recipientType/:recipientId/confirm', authenticate,
 app.get('/api/admin/orders', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (!(await requireAdmin(req, res))) return;
   const result = await pool.query(
-    `SELECT o.id, o.status, o.payment_status, o.payment_reconciliation_required, o.subtotal_kobo,
+    `SELECT o.id, o.status, o.payment_status, o.payment_reconciliation_required, o.subtotal_kobo, o.courier_id, o.vendor_accepted_at,
             o.currency, o.created_at, o.cancelled_at,
             u.full_name AS customer_name,
             v.business_name AS vendor_name,
@@ -1140,6 +1205,31 @@ app.get('/api/admin/orders', authenticate, asyncHandler(async (req: Authenticate
      ORDER BY o.created_at DESC LIMIT 200`,
   );
   res.json(result.rows);
+}));
+
+app.post('/api/admin/orders/:id/assign', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const parsed = z.object({ courierId: z.string().uuid() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A valid courierId is required' });
+  const courier = await pool.query(
+    `SELECT c.user_id FROM couriers c JOIN users u ON u.id = c.user_id
+     WHERE c.user_id = $1 AND c.verification_status = 'VERIFIED' AND u.is_active = TRUE`,
+    [parsed.data.courierId],
+  );
+  if (!courier.rows[0]) return res.status(403).json({ error: 'Courier account is not verified and active' });
+  try {
+    const assigned = await assignCourier(String(req.params.id), parsed.data.courierId);
+    await recordAdminAudit(req.user!.id, 'order.courier.assign', 'order', assigned.id, { courierId: assigned.courierId }, req);
+    io.to(`order:${assigned.id}`).emit('order:status', { id: assigned.id, status: assigned.status });
+    io.to(`user:${assigned.customerId}`).emit('order:status', { id: assigned.id, status: assigned.status });
+    io.to(`user:${assigned.courierId}`).emit('dispatch:assigned', { id: assigned.id, status: assigned.status });
+    return res.json(assigned);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'ORDER_NOT_FOUND') return res.status(404).json({ error: 'Order not found' });
+    if (error instanceof Error && error.message === 'JOB_UNAVAILABLE') return res.status(409).json({ error: 'Order is not ready for courier assignment' });
+    if (error instanceof Error && error.message === 'COURIER_NOT_FOUND') return res.status(404).json({ error: 'Active courier account not found' });
+    throw error;
+  }
 }));
 
 app.get('/api/admin/refunds', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -1154,6 +1244,66 @@ app.get('/api/admin/refunds', authenticate, asyncHandler(async (req: Authenticat
      ORDER BY o.updated_at DESC LIMIT 200`,
   );
   res.json(result.rows);
+}));
+
+app.get('/api/admin/payments', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const [webhooks, reconciliations] = await Promise.all([
+    pool.query(
+      `SELECT provider, event_id, event_type, processing_result, payload_sha256, received_at, processed_at
+       FROM payment_webhook_events ORDER BY received_at DESC LIMIT 200`,
+    ),
+    pool.query(
+      `SELECT id, order_id, payment_id, provider, provider_reference, reason, details, created_at
+       FROM payment_reconciliation_events ORDER BY created_at DESC LIMIT 200`,
+    ),
+  ]);
+  res.json({ webhooks: webhooks.rows, reconciliations: reconciliations.rows });
+}));
+
+app.post('/api/orders/:id/disputes', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'CUSTOMER') return res.status(403).json({ error: 'Customer account required' });
+  const parsed = z.object({ reason: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide a dispute reason' });
+  const order = await pool.query<{ id: string }>(
+    'SELECT id FROM orders WHERE id = $1 AND customer_id = $2',
+    [String(req.params.id), req.user.id],
+  );
+  if (!order.rows[0]) return res.status(404).json({ error: 'Order not found' });
+  const created = await pool.query(
+    `INSERT INTO order_disputes (order_id, customer_id, reason)
+     VALUES ($1, $2, $3) RETURNING id, order_id, reason, status, created_at`,
+    [order.rows[0].id, req.user.id, parsed.data.reason],
+  );
+  io.to('role:ADMIN').emit('dispute:created', created.rows[0]);
+  res.status(201).json(created.rows[0]);
+}));
+
+app.get('/api/admin/disputes', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const result = await pool.query(
+    `SELECT d.id, d.order_id, d.customer_id, d.reason, d.status, d.resolution, d.created_at, d.resolved_at,
+            u.full_name AS customer_name, o.status AS order_status, v.business_name AS vendor_name
+     FROM order_disputes d JOIN users u ON u.id = d.customer_id
+     JOIN orders o ON o.id = d.order_id JOIN vendors v ON v.id = o.vendor_id
+     ORDER BY d.created_at DESC LIMIT 200`,
+  );
+  res.json(result.rows);
+}));
+
+app.patch('/api/admin/disputes/:id', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const parsed = z.object({ resolution: z.string().trim().min(3).max(1000) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide a resolution' });
+  const result = await pool.query(
+    `UPDATE order_disputes SET status = 'RESOLVED', resolution = $2, resolved_by = $3, resolved_at = NOW()
+     WHERE id = $1 AND status = 'OPEN'
+     RETURNING id, order_id, status, resolution, resolved_at`,
+    [String(req.params.id), parsed.data.resolution, req.user!.id],
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'Open dispute not found' });
+  await recordAdminAudit(req.user!.id, 'order.dispute.resolve', 'dispute', String(req.params.id), parsed.data, req);
+  res.json(result.rows[0]);
 }));
 
 app.get('/api/admin/settings', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -1187,7 +1337,7 @@ app.put('/api/admin/pricing/:vendorId/:service', authenticate, asyncHandler(asyn
   const priceKobo = whole + fraction;
   if (priceKobo > BigInt(Number.MAX_SAFE_INTEGER)) return res.status(400).json({ error: 'Price is too large' });
   const service = String(req.params.service);
-  if (!['WASH_AND_FOLD', 'DRY_CLEANING', 'IRONING'].includes(service)) return res.status(400).json({ error: 'Invalid service' });
+  if (!['WASH_AND_FOLD', 'EXPRESS_6H', 'DRY_CLEANING', 'DUVET_BEDDING', 'IRONING', 'IRONING_ONLY'].includes(service)) return res.status(400).json({ error: 'Invalid service' });
   const result = await pool.query(
     `INSERT INTO vendor_service_prices (vendor_id, service, price_kobo)
      VALUES ($1, $2::laundry_service, $3)

@@ -7,33 +7,42 @@ import Brand from './components/Brand';
 import { fetchApi, getApiBaseUrl, getSocketBaseUrl } from './api-client';
 import { corridorZones } from './corridor';
 
-const serviceLabels: Record<string, string> = { WASH_AND_FOLD: 'Wash & fold', DRY_CLEANING: 'Dry cleaning', IRONING: 'Ironing' };
+const serviceLabels: Record<string, string> = {
+  WASH_AND_FOLD: 'Wash & fold', EXPRESS_6H: 'Express 6h', DRY_CLEANING: 'Dry cleaning',
+  DUVET_BEDDING: 'Duvet & bedding', IRONING: 'Ironing', IRONING_ONLY: 'Ironing only',
+};
 const statusLabels: Record<string, string> = {
   CREATED: 'Order received', DRIVER_ASSIGNED_FOR_PICKUP: 'Courier heading to you', PICKED_UP: 'Picked up',
   AT_LAUNDROMAT: 'At the laundromat', PROCESSING: 'Being cared for', READY_FOR_DELIVERY: 'Ready to come home',
   DRIVER_ASSIGNED_FOR_DROPOFF: 'On the way back', DELIVERED: 'Delivered', CANCELLED: 'Cancelled',
+  PENDING_PAYMENT: 'Awaiting payment', PAID_AWAITING_DISPATCH: 'Paid · awaiting dispatch',
+  COURIER_ASSIGNED: 'Courier assigned', AT_VENDOR_WASHING: 'At vendor · in care', OUT_FOR_DELIVERY: 'Out for delivery',
 };
 const orderProgress = [
-  { status: 'CREATED', label: 'Received' },
-  { status: 'DRIVER_ASSIGNED_FOR_PICKUP', label: 'Courier assigned' },
+  { status: 'PENDING_PAYMENT', label: 'Payment' },
+  { status: 'PAID_AWAITING_DISPATCH', label: 'Dispatch' },
+  { status: 'COURIER_ASSIGNED', label: 'Courier' },
   { status: 'PICKED_UP', label: 'Picked up' },
-  { status: 'AT_LAUNDROMAT', label: 'At laundromat' },
-  { status: 'PROCESSING', label: 'In care' },
+  { status: 'AT_VENDOR_WASHING', label: 'In care' },
   { status: 'READY_FOR_DELIVERY', label: 'Ready' },
-  { status: 'DRIVER_ASSIGNED_FOR_DROPOFF', label: 'Returning' },
+  { status: 'OUT_FOR_DELIVERY', label: 'Returning' },
   { status: 'DELIVERED', label: 'Delivered' },
 ] as const;
 const services = [
   { id: 'WASH_AND_FOLD', title: 'Wash & fold', detail: 'A fresh reset, sorted and folded.', icon: WashingMachine },
+  { id: 'EXPRESS_6H', title: 'Express 6h', detail: 'Priority care, ready within six hours.', icon: Clock3 },
   { id: 'DRY_CLEANING', title: 'Dry cleaning', detail: 'Thoughtful care for the pieces you love.', icon: Sparkles },
+  { id: 'DUVET_BEDDING', title: 'Duvet & bedding', detail: 'Fresh, clean comforters and linens.', icon: PackageCheck },
   { id: 'IRONING', title: 'Ironing', detail: 'Pressed, polished, ready to wear.', icon: Shirt },
+  { id: 'IRONING_ONLY', title: 'Ironing only', detail: 'A crisp finish without a wash cycle.', icon: Check },
 ] as const;
 type Persona = 'customer' | 'vendor' | 'courier';
 type PortalUser = { full_name: string; role: string; approvalStatus?: string; verificationStatus?: string };
-type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; services: { service: string; priceKobo: number }[] };
+type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; capacityStatus?: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number }[] };
 type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number | string; delivery_fee_kobo?: number | string; total_kobo?: number | string; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
-type Catalog = { business_name: string; services: { service: string; priceKobo: number }[] };
+type Catalog = { business_name: string; capacityStatus: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number }[] };
+type Balance = { availableBalanceKobo: string; pendingEscrowKobo: string; totalPaidOutKobo: string };
 type Point = { latitude: number; longitude: number };
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const response = await fetchApi(path, {
@@ -121,6 +130,14 @@ function naira(kobo: number) {
   return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(kobo / 100);
 }
 
+function portalStage(order: Order) {
+  if (order.status === 'CREATED') return order.payment_status === 'PAID' ? 'PAID_AWAITING_DISPATCH' : 'PENDING_PAYMENT';
+  if (order.status === 'DRIVER_ASSIGNED_FOR_PICKUP') return 'COURIER_ASSIGNED';
+  if (order.status === 'AT_LAUNDROMAT' || order.status === 'PROCESSING') return 'AT_VENDOR_WASHING';
+  if (order.status === 'DRIVER_ASSIGNED_FOR_DROPOFF') return 'OUT_FOR_DELIVERY';
+  return order.status;
+}
+
 function orderPaymentLabel(order: Order) {
   if (order.payment_status === 'PENDING') return 'Payment pending';
   if (order.payment_status === 'FAILED') return 'Payment failed';
@@ -139,6 +156,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [vendorSearch, setVendorSearch] = useState('');
   const [vendorServiceFilter, setVendorServiceFilter] = useState('');
   const [selectedServices, setSelectedServices] = useState<string[]>(['WASH_AND_FOLD']);
+  const [serviceQuantities, setServiceQuantities] = useState<Record<string, number>>({ WASH_AND_FOLD: 1 });
   const [paymentProvider, setPaymentProvider] = useState<'PAYSTACK' | 'FLUTTERWAVE'>('PAYSTACK');
   const [address, setAddress] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
@@ -157,10 +175,14 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [socket, setSocket] = useState<Socket | null>(null);
   const [locations, setLocations] = useState<Record<string, { latitude: number; longitude: number }>>({});
   const [sharingLocation, setSharingLocation] = useState(false);
+  const [balance, setBalance] = useState<Balance | null>(null);
+  const [catalogPrices, setCatalogPrices] = useState<Record<string, string>>({});
+  const [courierOnline, setCourierOnline] = useState(false);
+  const [deliveryFeeKobo, setDeliveryFeeKobo] = useState(150000);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLElement>(null);
   const vendor = vendors.find((item) => item.id === selectedVendor);
-  const subtotal = useMemo(() => vendor?.services.filter((item) => selectedServices.includes(item.service)).reduce((sum, item) => sum + item.priceKobo, 0) ?? 0, [vendor, selectedServices]);
+  const subtotal = useMemo(() => vendor?.services.filter((item) => selectedServices.includes(item.service)).reduce((sum, item) => sum + item.priceKobo * (serviceQuantities[item.service] ?? 1), 0) ?? 0, [vendor, selectedServices, serviceQuantities]);
   const visibleVendors = vendors.filter((item) => {
     const matchesSearch = `${item.business_name} ${item.address}`.toLowerCase().includes(vendorSearch.trim().toLowerCase());
     const matchesService = !vendorServiceFilter || item.services.some((service) => service.service === vendorServiceFilter);
@@ -243,6 +265,14 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     });
     return () => controller.abort();
   }, [mapCenter]);
+
+  useEffect(() => {
+    fetchApi('/api/pricing').then(async (response) => {
+      if (!response.ok) throw new Error('Unable to load current delivery pricing');
+      const pricing = await response.json() as { deliveryFeeKobo: number };
+      setDeliveryFeeKobo(pricing.deliveryFeeKobo);
+    }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Unable to load current delivery pricing.'));
+  }, []);
 
   useEffect(() => {
     if (!token || typeof window === 'undefined') return;
@@ -365,9 +395,16 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     })))).catch((error: Error) => setNotice(error.message));
     if (user.role === 'VENDOR') {
       request<Order[]>('/api/vendor/orders', token).then(setOrders).catch((error: Error) => setNotice(error.message));
-      request<Catalog>('/api/vendor/catalog', token).then(setCatalog).catch((error: Error) => setNotice(error.message));
+      request<Catalog>('/api/vendor/catalog', token).then((value) => {
+        setCatalog(value);
+      }).catch((error: Error) => setNotice(error.message));
+      request<Balance>('/api/vendor/balance', token).then(setBalance).catch((error: Error) => setNotice(error.message));
     }
-    if (user.role === 'COURIER') request<Job[]>('/api/courier/jobs', token).then(setJobs).catch((error: Error) => setNotice(error.message));
+    if (user.role === 'COURIER') {
+      request<Job[]>('/api/courier/jobs', token).then(setJobs).catch((error: Error) => setNotice(error.message));
+      request<Balance>('/api/courier/balance', token).then(setBalance).catch((error: Error) => setNotice(error.message));
+      request<{ availability_status: string }>('/api/courier/status', token).then((status) => setCourierOnline(status.availability_status === 'AVAILABLE')).catch((error: Error) => setNotice(error.message));
+    }
   }, [token, user]);
 
   useEffect(() => {
@@ -454,7 +491,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
         method: 'POST', body: JSON.stringify({
           vendorId: vendor.id, pickupAddress: address, pickupLatitude: pickupPoint.latitude, pickupLongitude: pickupPoint.longitude,
           deliveryAddress, deliveryLatitude: deliveryPoint.latitude, deliveryLongitude: deliveryPoint.longitude,
-          items: selectedServices.map((service) => ({ service, quantity: 1 })),
+          items: selectedServices.map((service) => ({ service, quantity: serviceQuantities[service] ?? 1 })),
         }),
       });
       sessionStorage.setItem(`laundryMapOtp:${created.id}`, created.deliveryOtp ?? '');
@@ -512,6 +549,8 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   function focusZone(zone: { name: string; point: Point }) {
     setActiveZone(zone.name);
     setMapCenter(zone.point);
+    setPickupPoint(zone.point);
+    setDeliveryPoint(zone.point);
   }
 
   function locateMap() {
@@ -548,6 +587,54 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       setVendorAlert(false);
       setNotice('Order accepted. A courier can now claim pickup.');
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to accept order'); }
+  }
+
+  async function saveVendorPrice(service: string) {
+    const priceNaira = Number(catalogPrices[service]);
+    if (!Number.isFinite(priceNaira) || priceNaira <= 0) return setNotice('Enter a valid service price in naira.');
+    try {
+      await request(`/api/vendor/catalog/${service}`, token, { method: 'PUT', body: JSON.stringify({ priceNaira }) });
+      const updated = await request<Catalog>('/api/vendor/catalog', token);
+      setCatalog(updated);
+      setNotice(`${serviceLabels[service]} price saved.`);
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to save service price.'); }
+  }
+
+  async function removeVendorService(service: string) {
+    try {
+      await request(`/api/vendor/catalog/${service}`, token, { method: 'DELETE' });
+      setCatalog((current) => current ? { ...current, services: current.services.filter((item) => item.service !== service) } : current);
+      setNotice(`${serviceLabels[service]} removed from your service list.`);
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to remove service.'); }
+  }
+
+  async function updateVendorCapacity(capacityStatus: 'OPEN' | 'BUSY' | 'CLOSED') {
+    try {
+      const updated = await request<{ capacity_status?: string; capacityStatus?: Catalog['capacityStatus'] }>('/api/vendor/status', token, {
+        method: 'PATCH', body: JSON.stringify({ capacityStatus }),
+      });
+      setCatalog((current) => current ? { ...current, capacityStatus: updated.capacityStatus ?? updated.capacity_status as Catalog['capacityStatus'] } : current);
+      setNotice(`Storefront is now ${capacityStatus.toLowerCase()}.`);
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to update storefront status.'); }
+  }
+
+  async function updateCourierAvailability(available: boolean) {
+    try {
+      await request('/api/courier/status', token, {
+        method: 'PATCH', body: JSON.stringify({ availabilityStatus: available ? 'AVAILABLE' : 'OFFLINE' }),
+      });
+      setCourierOnline(available);
+      setNotice(available ? 'You are online and can receive dispatches.' : 'You are offline.');
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to update courier availability.'); }
+  }
+
+  async function reportDispute(orderId: string) {
+    const reason = window.prompt('Briefly describe the issue with this order:')?.trim();
+    if (!reason) return;
+    try {
+      await request(`/api/orders/${orderId}/disputes`, token, { method: 'POST', body: JSON.stringify({ reason }) });
+      setNotice('Your dispute has been sent to operations.');
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to submit dispute.'); }
   }
 
   async function completeJob(jobId: string, otp: string) {
@@ -640,7 +727,17 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="service-list">{services.map(({ id, title, detail, icon: Icon }) => {
               const price = vendor?.services.find((entry) => entry.service === id)?.priceKobo;
               const selected = selectedServices.includes(id);
-              return <button key={id} className={`service-row ${selected ? 'selected' : ''}`} disabled={price == null} onClick={() => setSelectedServices((current) => selected ? current.filter((item) => item !== id) : [...current, id])}><span className="service-icon"><Icon size={20} /></span><span className="service-copy"><strong>{title}</strong><small>{detail}</small></span><span className="service-price">{price != null ? naira(price) : vendorLoading ? 'Loading' : 'Not offered'}</span><span className={`check-mark ${selected ? 'checked' : ''}`}>{selected && <Check size={14} />}</span></button>;
+              return <div key={id} className={`service-row ${selected ? 'selected' : ''}`}>
+                <button type="button" className="service-choice" disabled={price == null} aria-pressed={selected} onClick={() => setSelectedServices((current) => selected ? current.filter((item) => item !== id) : [...current, id])}>
+                  <span className="service-icon"><Icon size={20} /></span><span className="service-copy"><strong>{title}</strong><small>{detail}</small></span>
+                  <span className="service-price">{price != null ? `${naira(price)} / item` : vendorLoading ? 'Loading' : 'Not offered'}</span>
+                  <span className={`check-mark ${selected ? 'checked' : ''}`}>{selected && <Check size={14} />}</span>
+                </button>
+                {selected && <label className="service-quantity">Qty<input aria-label={`${title} quantity`} type="number" min="1" max="100" step="1" value={serviceQuantities[id] ?? 1} onChange={(event) => {
+                  const quantity = Math.min(100, Math.max(1, Number(event.target.value) || 1));
+                  setServiceQuantities((current) => ({ ...current, [id]: quantity }));
+                }} /></label>}
+              </div>;
             })}</div>
 
             <div className="section-heading partner-heading"><div><span className="eyebrow">NEAR YOU</span><h2>Local laundry partners</h2></div><span className="section-index">{visibleVendors.length.toString().padStart(2, '0')} IN RANGE</span></div>
@@ -650,7 +747,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
 
             <div className="section-heading order-heading"><div><span className="eyebrow">IN GOOD HANDS</span><h2>Your orders</h2></div>{socket?.connected && <span className="connection-state"><span className="live-dot" /> LIVE</span>}</div>
             {orders.length ? <div className="order-list">{orders.map((order) => {
-              const currentStage = orderProgress.findIndex((stage) => stage.status === order.status);
+              const currentStage = orderProgress.findIndex((stage) => stage.status === portalStage(order));
               const subtotalKobo = Number(order.subtotal_kobo);
               const deliveryFeeKobo = Number(order.delivery_fee_kobo);
               const totalKobo = Number(order.total_kobo);
@@ -658,7 +755,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                 <span className="order-symbol"><PackageCheck size={18} /></span>
                 <span className="order-info">
                   <strong>{order.items?.map((item) => `${item.quantity} × ${serviceLabels[item.service]}`).join(', ') || 'Laundry order'}</strong>
-                  <small><span className="order-id">#{order.id.slice(0, 8)}</span> · {statusLabels[order.status] ?? order.status}</small>
+                  <small><span className="order-id">#{order.id.slice(0, 8)}</span> · {statusLabels[portalStage(order)] ?? order.status}</small>
                   {order.deliveryOtp && order.status !== 'DELIVERED' && <div className="delivery-otp-card" aria-label="Six-digit delivery code">
                     <small>SHOW YOUR COURIER</small>
                     <strong>{order.deliveryOtp.split('').map((digit, index) => <span key={`${index}-${digit}`}>{digit}</span>)}</strong>
@@ -677,7 +774,10 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                   {locations[order.id] && <a className="live-location" target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${locations[order.id].latitude},${locations[order.id].longitude}`}><span className="live-dot" /> Courier location · view map</a>}
                   {order.history?.length ? <div className="order-history">{order.history.map((entry, index) => <span className={entry.status === order.status ? 'history-step current' : 'history-step'} key={`${entry.status}-${index}`}><i />{statusLabels[entry.status] ?? entry.status}<small>{new Date(entry.at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small></span>)}</div> : null}
                 </span>
-                <span className="status-pill">{orderPaymentLabel(order)}</span>
+                <span className="order-customer-actions">
+                  <span className="status-pill">{orderPaymentLabel(order)}</span>
+                  {user?.role === 'CUSTOMER' && <button className="text-button" onClick={() => void reportDispute(order.id)}>Report an issue</button>}
+                </span>
               </article>;
             })}</div> : <p className="empty-note">Your next fresh start will show up here.</p>}
           </>}
@@ -686,7 +786,22 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="section-heading"><div><span className="eyebrow">PARTNER WORKSPACE</span><h2>Incoming orders</h2></div><span className="section-index">ACCEPT WITHIN 02:00</span></div>
             <p className="intro-note">New pickup requests appear here in real time. Order acceptance is time-bound so customers can keep moving.</p>
             {user?.role === 'VENDOR' && user.approvalStatus === 'PENDING_APPROVAL' && <section className="access-prompt" role="status"><h3>Partner application received</h3><p>Your business details are saved. Operations will approve the vendor account before orders and catalog tools become available.</p></section>}
-            {user?.role === 'VENDOR' && catalog && <section className="vendor-catalog"><h3>{catalog.business_name} · Service catalog</h3>{catalog.services.map((item) => <div key={item.service}><span>{serviceLabels[item.service] ?? item.service}</span><strong>{naira(item.priceKobo)}</strong></div>)}</section>}
+            {user?.role === 'VENDOR' && catalog && <section className="vendor-catalog">
+              <h3>{catalog.business_name} · Storefront</h3>
+              <label>Capacity status<select aria-label="Storefront capacity status" value={catalog.capacityStatus} onChange={(event) => void updateVendorCapacity(event.target.value as Catalog['capacityStatus'])}>
+                <option value="OPEN">Open · accepting orders</option><option value="BUSY">Busy · limited capacity</option><option value="CLOSED">Closed · pause orders</option>
+              </select></label>
+              <h4>Service rates · NGN</h4>
+              {services.map((service) => {
+                const current = catalog.services.find((item) => item.service === service.id);
+                return <div className="vendor-rate" key={service.id}>
+                  <label>{service.title}<span>₦</span><input aria-label={`${service.title} rate in naira`} type="number" min="0.01" step="0.01" placeholder={current ? String(current.priceKobo / 100) : 'Set rate'} value={catalogPrices[service.id] ?? ''} onChange={(event) => setCatalogPrices((values) => ({ ...values, [service.id]: event.target.value }))} /></label>
+                  {current ? <button onClick={() => void removeVendorService(service.id)}>Remove</button> : null}
+                  <button onClick={() => void saveVendorPrice(service.id)}>Save</button>
+                </div>;
+              })}
+              {balance && <div className="vendor-balance"><strong>Payout & ledger</strong><span>Available · {naira(Number(balance.availableBalanceKobo))}</span><span>Pending · {naira(Number(balance.pendingEscrowKobo))}</span><span>Paid out · {naira(Number(balance.totalPaidOutKobo))}</span></div>}
+            </section>}
             {user?.role === 'VENDOR' && vendorAlert && <p className="vendor-alert" role="status">A paid order is waiting for your response.</p>}
             {user?.role === 'VENDOR' ? orders.map((order) => <VendorOrder key={order.id} order={order} onAccept={acceptVendorOrder} onUpdate={updateOrder} />) : <AccountPrompt persona="vendor" />}
           </>}
@@ -695,7 +810,13 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="section-heading"><div><span className="eyebrow">DISPATCH BOARD</span><h2>Routes ready to run</h2></div><span className="section-index">KARU · MARARABA</span></div>
             <p className="intro-note">Each job includes both legs: collect from the customer, then return clean laundry to their door.</p>
             {user?.role === 'COURIER' && user.verificationStatus === 'PENDING_APPROVAL' && <section className="access-prompt" role="status"><h3>Courier application received</h3><p>Your vehicle and service zone are saved. Operations will verify your account before dispatches become available.</p></section>}
-            {user?.role === 'COURIER' && user.verificationStatus !== 'PENDING_APPROVAL' && <button className={sharingLocation ? 'secondary-button location-sharing' : 'secondary-button'} onClick={() => setSharingLocation((value) => !value)}><LocateFixed size={15} />{sharingLocation ? 'Stop sharing location' : 'Share live location'}</button>}
+            {user?.role === 'COURIER' && user.verificationStatus !== 'PENDING_APPROVAL' && <>
+              <div className="courier-controls">
+                <button className="secondary-button" onClick={() => void updateCourierAvailability(!courierOnline)}>{courierOnline ? 'Go offline' : 'Go online'}</button>
+                <button className={sharingLocation ? 'secondary-button location-sharing' : 'secondary-button'} onClick={() => setSharingLocation((value) => !value)}><LocateFixed size={15} />{sharingLocation ? 'Stop sharing location' : 'Share live location'}</button>
+              </div>
+              {balance && <section className="vendor-balance courier-balance"><strong>Earnings ledger</strong><span>Available · {naira(Number(balance.availableBalanceKobo))}</span><span>Pending · {naira(Number(balance.pendingEscrowKobo))}</span><span>Paid out · {naira(Number(balance.totalPaidOutKobo))}</span></section>}
+            </>}
             {user?.role === 'COURIER' ? jobs.map((job) => {
               const isReturnLeg = ['READY_FOR_DELIVERY', 'DRIVER_ASSIGNED_FOR_DROPOFF'].includes(job.status);
               const origin = isReturnLeg ? `${job.vendor_latitude},${job.vendor_longitude}` : `${job.pickup_latitude},${job.pickup_longitude}`;
@@ -707,7 +828,26 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
         </section>
 
         <aside className="side-column">
-          {persona === 'customer' ?                     <div className="booking-panel" id="booking-panel"><div className="panel-topline"><span>YOUR PICKUP</span><LocateFixed size={16} /></div><h3>A little less<br />on your list.</h3><label className="field-label" htmlFor="pickup">Pickup address</label><textarea id="pickup" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>{activeZone}</span><button type="button" className="text-button" onClick={locatePickup}>Use my location</button></div><label className="field-label" htmlFor="delivery">Delivery address</label><textarea id="delivery" value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} /><div className="address-hint"><MapPin size={13} /><span>{activeZone}</span><button type="button" className="text-button" onClick={locateDelivery}>Use my location</button></div><div className="order-preview" aria-live="polite"><span className="eyebrow">ORDER PREVIEW</span><strong>{vendor?.business_name ?? 'Choose a nearby partner'}</strong><small>{selectedServices.length ? selectedServices.map((id) => serviceLabels[id]).join(' · ') : 'Select a service tier'}</small><small>Subtotal from the live vendor catalog; final total is calculated by the server.</small></div><div className="summary-line"><span>{selectedServices.length} service{selectedServices.length === 1 ? '' : 's'}</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>{!user ? <a className="solid-button wide" href="/auth">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}<p className="secure-note">Secure Paystack or Flutterwave checkout · NGN · verified webhook confirmation</p></div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
+          {persona === 'customer' ? <div className="booking-panel" id="booking-panel">
+            <div className="panel-topline"><span>YOUR PICKUP</span><LocateFixed size={16} /></div>
+            <h3>A little less<br />on your list.</h3>
+            <label className="field-label" htmlFor="pickup">Pickup address</label>
+            <textarea id="pickup" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} />
+            <div className="address-hint"><MapPin size={13} /><span>{activeZone}</span><button type="button" className="text-button" onClick={locatePickup}>Use my location</button></div>
+            <label className="field-label" htmlFor="delivery">Delivery address</label>
+            <textarea id="delivery" value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="Street, estate, or landmark" rows={2} />
+            <div className="address-hint"><MapPin size={13} /><span>{activeZone}</span><button type="button" className="text-button" onClick={locateDelivery}>Use my location</button></div>
+            <div className="order-preview" aria-live="polite">
+              <span className="eyebrow">ORDER PREVIEW</span>
+              <strong>{vendor?.business_name ?? 'Choose a nearby partner'}</strong>
+              <small>{selectedServices.length ? selectedServices.map((id) => `${serviceQuantities[id] ?? 1} × ${serviceLabels[id]}`).join(' · ') : 'Select a service tier'}</small>
+            </div>
+            <div className="summary-line"><span>Care subtotal</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>
+            <div className="summary-line"><span>Pickup + delivery · NGN</span><strong>{naira(deliveryFeeKobo)}</strong></div>
+            <div className="summary-line"><span>Estimated total</span><strong>{subtotal ? naira(subtotal + deliveryFeeKobo) : naira(deliveryFeeKobo)}</strong></div>
+            {!user ? <a className="solid-button wide" href="/auth">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}
+            <p className="secure-note">Secure Paystack or Flutterwave checkout · NGN · verified webhook confirmation</p>
+          </div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
 
           {!user ? <div className="auth-panel" id="portal-auth"><div className="auth-heading"><span className="eyebrow">YOUR ACCOUNT</span><h3>{authMode === 'login' ? 'Welcome back.' : 'Let’s get started.'}</h3></div><form onSubmit={submitAuth} className="auth-form">{persona === 'customer' && authMode === 'register' && <label>Full name<input name="name" autoComplete="name" minLength={2} required /></label>}<label>Email address<input name="email" type="email" autoComplete="email" required /></label>{persona === 'customer' && authMode === 'register' && <label>Nigerian mobile<input name="phone" type="tel" placeholder="+2348012345678" pattern="\+234[0-9]{10}" required /></label>}<label>Password<input name="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={persona === 'customer' && authMode === 'register' ? 12 : 1} required /></label><button className="solid-button wide" disabled={busy}>{busy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create customer account'}<ArrowUpRight size={15} /></button></form>{persona === 'customer' && <button className="text-button" onClick={() => setAuthMode((mode) => mode === 'login' ? 'register' : 'login')}>{authMode === 'login' ? 'New to Laundry Map? Create an account' : 'Already registered? Sign in'}</button>}{persona !== 'customer' && <p className="secure-note">Partner accounts are provisioned by Laundry Map operations.</p>}</div> : <div className="signed-in"><span className="signed-check"><Check size={16} /></span><span><small>SIGNED IN AS</small><strong>{user.full_name}</strong></span></div>}
 

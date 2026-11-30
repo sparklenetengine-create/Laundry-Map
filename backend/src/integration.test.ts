@@ -121,6 +121,8 @@ if (!enabled) {
       '004_admin_auth_hardening.sql',
       '005_marketplace_splits_ledger.sql',
       '006_courier_service_zone.sql',
+      '007_corridor_zones.sql',
+      '008_portal_features.sql',
     ]);
 
     customerId = await createUser('Customer', 'CUSTOMER');

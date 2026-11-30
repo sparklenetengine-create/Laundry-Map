@@ -11,4 +11,6 @@ export const corridorZones: CorridorZone[] = [
   { name: 'Maitama', point: { latitude: 9.1043, longitude: 7.4932 } },
   { name: 'Kubwa', point: { latitude: 9.1577, longitude: 7.3219 } },
   { name: 'Gwarinpa', point: { latitude: 9.1106, longitude: 7.4081 } },
+  { name: 'Nasarawa', point: { latitude: 8.5272, longitude: 7.7158 } },
+  { name: 'Abuja', point: { latitude: 9.0579, longitude: 7.4951 } },
 ];

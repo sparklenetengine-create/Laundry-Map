@@ -81,3 +81,24 @@
 .admin-refund-editor{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:end}
 .admin-refund-editor button{min-height:36px}
 @media(max-width:760px){.workspace-links{gap:8px}.workspace-links .account-button{font-size:9px}.map-legend small{margin-left:0}}
+.service-row{padding:0;gap:8px}
+.service-choice{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:13px 3px;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer}
+.service-choice:disabled{cursor:not-allowed;opacity:.62}
+.service-choice .service-price{min-width:92px}
+.service-quantity{display:grid;gap:3px;color:var(--muted);font-size:8px}
+.service-quantity input{width:53px;height:30px;border:1px solid var(--line);background:var(--white);padding:0 5px;color:var(--ink);font:11px var(--sans)}
+.vendor-catalog>label{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;font-size:10px}
+.vendor-catalog select{height:34px;border:1px solid var(--line);background:#fff;padding:0 8px;color:var(--ink);font:10px var(--sans)}
+.vendor-catalog h4{margin:13px 0 4px;font-size:10px}
+.vendor-catalog .vendor-rate{display:flex;align-items:end;gap:7px}
+.vendor-rate label{display:grid;grid-template-columns:1fr auto;align-items:center;gap:5px;flex:1;font-size:9px}
+.vendor-rate input{grid-column:1/-1;width:100%;height:31px;border:1px solid var(--line);padding:0 7px;font:10px var(--sans)}
+.vendor-rate button{border:1px solid var(--line);background:#fff;padding:8px 9px;color:var(--green);font:600 9px var(--sans);cursor:pointer}
+.vendor-balance{display:grid;gap:7px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:10px}
+.vendor-balance strong{font-size:11px}
+.courier-controls{display:flex;gap:8px;margin-bottom:12px}
+.courier-controls .secondary-button{flex:1}
+.order-customer-actions{display:grid;justify-items:end;gap:5px}
+.order-customer-actions .text-button{margin:0}
+.admin-actions label{display:grid;gap:5px;font-size:9px}
+.admin-actions input{height:32px;min-width:220px;border:1px solid #cfd7cd;padding:0 8px}

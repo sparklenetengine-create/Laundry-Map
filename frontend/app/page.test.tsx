@@ -16,6 +16,9 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /Wash &amp; fold/);
   assert.match(markup, /Dry cleaning/);
   assert.match(markup, /Ironing/);
+  assert.match(markup, /Express 6h/);
+  assert.match(markup, /Duvet &amp; bedding/);
+  assert.match(markup, /Ironing only/);
   assert.match(markup, /Laundry partner/);
   assert.match(markup, /Courier/);
   assert.match(markup, /Karu/);
@@ -27,6 +30,7 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /Search by name or area/);
   assert.match(markup, /Filter by service/);
   assert.match(markup, /ORDER PREVIEW/);
+  assert.match(markup, /Pickup \+ delivery · NGN/);
   assert.match(markup, /href="\/auth"/);
   assert.doesNotMatch(markup, /Explore the demo|Karu Fresh Fold|DEMO DIRECTORY/);
   assert.match(markup, /Menu \/ Account/);
