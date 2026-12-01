@@ -38,11 +38,12 @@ const services = [
 ] as const;
 type Persona = 'customer' | 'vendor' | 'courier';
 type PortalUser = { full_name: string; role: string; approvalStatus?: string; verificationStatus?: string };
-type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; capacityStatus?: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number }[] };
+type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; capacityStatus?: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number; turnaroundHours: number }[] };
 type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number | string; delivery_fee_kobo?: number | string; total_kobo?: number | string; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
 type Catalog = { business_name: string; capacityStatus: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number }[] };
-type Balance = { availableBalanceKobo: string; pendingEscrowKobo: string; totalPaidOutKobo: string };
+type LedgerEntry = { id: string; order_id: string | null; direction: 'CREDIT' | 'DEBIT'; amount_kobo: string; currency: string; reference: string; entry_type: string; created_at: string };
+type Balance = { availableBalanceKobo: string; pendingEscrowKobo: string; totalPaidOutKobo: string; ledger: LedgerEntry[] };
 type Point = { latitude: number; longitude: number };
 async function request<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const response = await fetchApi(path, {
@@ -577,7 +578,19 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       setOrders((current) => current.map((order) => order.id === orderId ? { ...order, ...result } : order));
       setJobs((current) => current.map((job) => job.id === orderId ? { ...job, status: result.status } : job));
       setNotice(statusLabels[status] ?? 'Order updated');
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to update order'); }
+    } catch (error) {
+      if (status === 'CANCELLED' && error instanceof Error && error.message.includes('operations-managed refund')) {
+        try {
+          const currentOrders = await request<Order[]>('/api/orders', token);
+          setOrders(currentOrders);
+          setNotice('Cancellation requested. The paid order remains active until Operations completes refund reconciliation.');
+        } catch (refreshError) {
+          setNotice(refreshError instanceof Error ? refreshError.message : 'Cancellation requires Operations refund reconciliation.');
+        }
+        return;
+      }
+      setNotice(error instanceof Error ? error.message : 'Unable to update order');
+    }
   }
 
   async function acceptVendorOrder(orderId: string) {
@@ -716,7 +729,9 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
 
       {persona === 'customer' && user?.role === 'CUSTOMER' && <label className="field-label payment-provider-control" htmlFor="payment-provider">Payment provider <select id="payment-provider" value={paymentProvider} onChange={(event) => setPaymentProvider(event.target.value as 'PAYSTACK' | 'FLUTTERWAVE')}><option value="PAYSTACK">Paystack</option><option value="FLUTTERWAVE">Flutterwave</option></select></label>}
       {persona === 'customer' && user?.role === 'CUSTOMER' && orders.filter((order) => order.status === 'CREATED' && order.payment_status === 'FAILED' && !order.payment_reconciliation_required).map((order) => <button className="text-button" key={`retry-${order.id}`} disabled={busy} onClick={() => void retryCheckout(order.id)}>Retry payment for order <span className="order-id">#{order.id.slice(0, 8)}</span></button>)}
-      {persona === 'customer' && orders.filter((order) => ['CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP'].includes(order.status) && order.payment_status !== 'PAID').map((order) => <button className="text-button" key={`cancel-${order.id}`} onClick={() => updateOrder(order.id, 'CANCELLED')}>Cancel order <span className="order-id">#{order.id.slice(0, 8)}</span></button>)}
+      {persona === 'customer' && orders.filter((order) => ['CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP'].includes(order.status)).map((order) => order.payment_reconciliation_required
+        ? <p className="cancellation-pending" key={`cancel-${order.id}`} role="status">Order <span className="order-id">#{order.id.slice(0, 8)}</span> cancellation is awaiting Operations refund reconciliation.</p>
+        : <button className="text-button" key={`cancel-${order.id}`} onClick={() => updateOrder(order.id, 'CANCELLED')}>{order.payment_status === 'PAID' ? 'Request cancellation & refund review' : 'Cancel order'} <span className="order-id">#{order.id.slice(0, 8)}</span>{order.payment_status === 'PAID' && <small>Paid cancellation requires Operations refund reconciliation.</small>}</button>)}
 
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
 
@@ -743,7 +758,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="section-heading partner-heading"><div><span className="eyebrow">NEAR YOU</span><h2>Local laundry partners</h2></div><span className="section-index">{visibleVendors.length.toString().padStart(2, '0')} IN RANGE</span></div>
             <div className="partner-filters"><label className="visually-hidden" htmlFor="partner-search">Search laundry partners</label><input id="partner-search" type="search" value={vendorSearch} onChange={(event) => setVendorSearch(event.target.value)} placeholder="Search by name or area" /><label className="visually-hidden" htmlFor="partner-service">Filter by service</label><select id="partner-service" value={vendorServiceFilter} onChange={(event) => setVendorServiceFilter(event.target.value)}><option value="">All services</option>{services.map((service) => <option key={service.id} value={service.id}>{service.title}</option>)}</select></div>
             <MapPanel center={mapCenter} vendors={visibleVendors} orders={orders} locations={locations} activeZone={activeZone} loading={vendorLoading} onFocus={focusZone} onLocate={locateMap} onSelect={(id) => { setSelectedVendor(id); document.getElementById('booking-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }} />
-            <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating"><strong>{naira(item.services[0]?.priceKobo ?? 0)}</strong><small>{serviceLabels[item.services[0]?.service] ?? 'Service pricing'}</small></span><span className="partner-distance">{(Number(item.distance_meters) / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendorLoading && <p className="empty-note">Loading live partner directory…</p>}{!vendorLoading && visibleVendors.length === 0 && <p className="empty-note">No active partners are available in this area right now.</p>}</div>
+            <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating"><strong>{naira(item.services[0]?.priceKobo ?? 0)}</strong><small>{serviceLabels[item.services[0]?.service] ?? 'Service pricing'} · {item.services[0]?.turnaroundHours ?? '—'}h typical</small></span><span className="partner-distance">{(Number(item.distance_meters) / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendorLoading && <p className="empty-note">Loading live partner directory…</p>}{!vendorLoading && visibleVendors.length === 0 && <p className="empty-note">No active partners are available in this area right now.</p>}</div>
 
             <div className="section-heading order-heading"><div><span className="eyebrow">IN GOOD HANDS</span><h2>Your orders</h2></div>{socket?.connected && <span className="connection-state"><span className="live-dot" /> LIVE</span>}</div>
             {orders.length ? <div className="order-list">{orders.map((order) => {
@@ -800,7 +815,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                   <button onClick={() => void saveVendorPrice(service.id)}>Save</button>
                 </div>;
               })}
-              {balance && <div className="vendor-balance"><strong>Payout & ledger</strong><span>Available · {naira(Number(balance.availableBalanceKobo))}</span><span>Pending · {naira(Number(balance.pendingEscrowKobo))}</span><span>Paid out · {naira(Number(balance.totalPaidOutKobo))}</span></div>}
+              {balance && <div className="vendor-balance"><strong>Payout & escrow</strong><span>Available · <b className="ngn">{naira(Number(balance.availableBalanceKobo))}</b></span><span>Pending · <b className="ngn">{naira(Number(balance.pendingEscrowKobo))}</b></span><span>Paid out · <b className="ngn">{naira(Number(balance.totalPaidOutKobo))}</b></span><BalanceLedger entries={balance.ledger} /></div>}
             </section>}
             {user?.role === 'VENDOR' && vendorAlert && <p className="vendor-alert" role="status">A paid order is waiting for your response.</p>}
             {user?.role === 'VENDOR' ? orders.map((order) => <VendorOrder key={order.id} order={order} onAccept={acceptVendorOrder} onUpdate={updateOrder} />) : <AccountPrompt persona="vendor" />}
@@ -815,7 +830,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
                 <button className="secondary-button" onClick={() => void updateCourierAvailability(!courierOnline)}>{courierOnline ? 'Go offline' : 'Go online'}</button>
                 <button className={sharingLocation ? 'secondary-button location-sharing' : 'secondary-button'} onClick={() => setSharingLocation((value) => !value)}><LocateFixed size={15} />{sharingLocation ? 'Stop sharing location' : 'Share live location'}</button>
               </div>
-              {balance && <section className="vendor-balance courier-balance"><strong>Earnings ledger</strong><span>Available · {naira(Number(balance.availableBalanceKobo))}</span><span>Pending · {naira(Number(balance.pendingEscrowKobo))}</span><span>Paid out · {naira(Number(balance.totalPaidOutKobo))}</span></section>}
+              {balance && <section className="vendor-balance courier-balance"><strong>Earnings & escrow</strong><span>Available · <b className="ngn">{naira(Number(balance.availableBalanceKobo))}</b></span><span>Pending · <b className="ngn">{naira(Number(balance.pendingEscrowKobo))}</b></span><span>Paid out · <b className="ngn">{naira(Number(balance.totalPaidOutKobo))}</b></span><BalanceLedger entries={balance.ledger} /></section>}
             </>}
             {user?.role === 'COURIER' ? jobs.map((job) => {
               const isReturnLeg = ['READY_FOR_DELIVERY', 'DRIVER_ASSIGNED_FOR_DROPOFF'].includes(job.status);
@@ -876,6 +891,17 @@ function VendorOrder({ order, onAccept, onUpdate }: { order: Order; onAccept: (i
 function DeliveryConfirm({ onConfirm }: { onConfirm: (otp: string) => Promise<void> }) {
   const [otp, setOtp] = useState('');
   return <form className="delivery-confirm" onSubmit={(event) => { event.preventDefault(); void onConfirm(otp); }}><input aria-label="Customer delivery code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}" placeholder="6-digit code" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} required /><button className="solid-button" type="submit" disabled={otp.length !== 6}>Confirm delivery <Check size={15} /></button></form>;
+}
+
+function BalanceLedger({ entries }: { entries: LedgerEntry[] }) {
+  return <details className="balance-ledger">
+    <summary>Recent transactions ({entries.length})</summary>
+    {entries.length ? <ul>{entries.map((entry) => <li key={entry.id}>
+      <span>{entry.entry_type.replace(/_/g, ' ')} · {entry.direction.toLowerCase()}</span>
+      <strong className="ngn">{naira(Number(entry.amount_kobo))}</strong>
+      <small>{new Date(entry.created_at).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}</small>
+    </li>)}</ul> : <p className="empty-note">No ledger transactions yet.</p>}
+  </details>;
 }
 
 function AccountPrompt({ persona }: { persona: string }) {

@@ -246,7 +246,8 @@ export async function listVendorOrders(vendorId: string) {
 
 export async function listCustomerOrders(customerId: string) {
   const result = await pool.query(
-    `SELECT o.id, o.status, o.payment_status, o.subtotal_kobo, o.delivery_fee_kobo,
+    `SELECT o.id, o.status, o.payment_status, o.payment_reconciliation_required,
+            o.subtotal_kobo, o.delivery_fee_kobo,
             o.subtotal_kobo + o.delivery_fee_kobo AS total_kobo, o.created_at, o.delivery_otp_encrypted,
             o.pickup_address, o.delivery_address,
             ST_Y(o.pickup_location::geometry) AS pickup_latitude,
@@ -543,5 +544,19 @@ export async function listVendors(latitude: number, longitude: number) {
      LIMIT 30`,
     [latitude, longitude],
   );
-  return result.rows;
+  const turnaroundHours: Record<OrderItemInput['service'], number> = {
+    WASH_AND_FOLD: 48,
+    EXPRESS_6H: 6,
+    DRY_CLEANING: 72,
+    DUVET_BEDDING: 72,
+    IRONING: 24,
+    IRONING_ONLY: 24,
+  };
+  return result.rows.map((vendor) => ({
+    ...vendor,
+    services: vendor.services.map((service: { service: OrderItemInput['service'] }) => ({
+      ...service,
+      turnaroundHours: turnaroundHours[service.service],
+    })),
+  }));
 }

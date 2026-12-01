@@ -54,6 +54,7 @@ export default function AdminPortal() {
   const [authorized, setAuthorized] = useState(false);
   const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [loadingTab, setLoadingTab] = useState<AdminTab | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [overview, setOverview] = useState<Overview | null>(null);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
@@ -106,6 +107,7 @@ export default function AdminPortal() {
   }
 
   async function loadTab(nextTab: typeof tab) {
+    setLoadingTab(nextTab);
     try {
       if (nextTab === 'overview') {
         setOverview(await apiRequest<Overview>('/api/admin/overview', token));
@@ -145,6 +147,8 @@ export default function AdminPortal() {
       }
     } catch (error) {
       handleRequestError(error, 'Unable to load admin data');
+    } finally {
+      setLoadingTab((current) => current === nextTab ? null : current);
     }
   }
 
@@ -314,13 +318,16 @@ export default function AdminPortal() {
             <article><small>Confirmed refunds</small><strong>{overview.confirmedRefunds}</strong></article>
           </div>
         )}
+        {tab === 'overview' && !overview && loadingTab === 'overview' && <p className="empty-note" role="status">Loading platform overview…</p>}
         {tab !== 'overview' && (
           <div className="admin-table">
             {rows.map((row, index) => (
               <article key={String(row.id ?? row.order_id ?? row.key ?? index)}>
                 <div>
                   {Object.entries(row).slice(0, 7).map(([key, value]) => (
-                    <span key={key}><small>{key}</small>{typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—')}</span>
+                    <span key={key}><small>{key}</small>{/(?:_kobo|Kobo)$/i.test(key) && (typeof value === 'string' || typeof value === 'number')
+                      ? formatKobo(value)
+                      : typeof value === 'object' ? JSON.stringify(value) : String(value ?? '—')}</span>
                   ))}
                 </div>
                 {tab === 'vendors' && typeof row.id === 'string' && (
@@ -391,7 +398,7 @@ export default function AdminPortal() {
                 )}
               </article>
             ))}
-            {rows.length === 0 && <p className="empty-note">No records found.</p>}
+            {rows.length === 0 && <p className="empty-note" role="status">{loadingTab === tab ? 'Loading records…' : 'No records found.'}</p>}
           </div>
         )}
       </section>
