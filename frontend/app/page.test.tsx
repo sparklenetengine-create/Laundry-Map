@@ -31,7 +31,7 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /Filter by service/);
   assert.match(markup, /ORDER PREVIEW/);
   assert.match(markup, /Pickup \+ delivery · NGN/);
-  assert.match(markup, /href="\/auth"/);
+  assert.match(markup, /href="\/register"/);
   assert.doesNotMatch(markup, /Explore the demo|Karu Fresh Fold|DEMO DIRECTORY/);
   assert.match(markup, /Menu \/ Account/);
   assert.match(markup, /Customer Portal/);

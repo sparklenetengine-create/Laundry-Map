@@ -14,7 +14,7 @@ type AuthResponse = {
     id: string;
     full_name: string;
     email: string;
-    role: Persona;
+    role: Persona | 'ADMIN';
     approvalStatus?: string;
     verificationStatus?: string;
   };
@@ -30,10 +30,10 @@ const workspacePaths: Record<Persona, string> = {
   COURIER: '/courier',
 };
 
-export default function AuthPage() {
+export default function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'register' }) {
   const router = useRouter();
   const [role, setRole] = useState<Persona>('CUSTOMER');
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [zoneName, setZoneName] = useState(corridorZones[0].name);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -86,8 +86,14 @@ export default function AuthPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(mode === 'register' ? registration : login),
       });
-      if (result.user.role !== role) {
-        throw new Error(`This account belongs to the ${personaLabels[result.user.role]} workspace. Select that role to sign in.`);
+      if (mode === 'register' && result.user.role !== role) {
+        const accountType = result.user.role === 'ADMIN' ? 'operations administrator' : personaLabels[result.user.role];
+        throw new Error(`This account belongs to the ${accountType} workspace. Select that role to sign in.`);
+      }
+      if (result.user.role === 'ADMIN') {
+        localStorage.setItem('laundryMapAdminToken', result.token);
+        router.replace('/ops-admin');
+        return;
       }
       localStorage.setItem('laundryMapToken', result.token);
       localStorage.setItem('laundryMapUser', JSON.stringify(result.user));

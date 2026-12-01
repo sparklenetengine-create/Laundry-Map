@@ -78,6 +78,8 @@ export function validateRuntimeEnvironment(environment: NodeJS.ProcessEnv = proc
     ...(parsed.data.WEB_ORIGIN ?? []),
     'https://laundry-map-alpha.vercel.app',
     'http://localhost:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3000',
     'https://*.vercel.app',
   ])];
   const paymentRedirectOrigin = parsed.data.WEB_ORIGIN?.[0]

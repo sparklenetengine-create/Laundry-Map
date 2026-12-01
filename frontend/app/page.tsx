@@ -426,7 +426,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
       if (Date.now() - lastSentAt < 3000) return;
       lastSentAt = Date.now();
       activeJobs.forEach((job) => {
-        request<{ ok: boolean }>('/api/couriers/location', token, {
+        request<{ ok: boolean }>('/api/courier/location', token, {
           method: 'POST',
           body: JSON.stringify({
             orderId: job.id,
@@ -699,14 +699,14 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
               <a role="menuitem" href="/customer" onClick={() => setMenuOpen(false)}>Customer Portal</a>
               <a role="menuitem" href="/vendor" onClick={() => setMenuOpen(false)}>Vendor Partner Portal</a>
               <a role="menuitem" href="/courier" onClick={() => setMenuOpen(false)}>Courier Portal</a>
-              <a role="menuitem" href="/auth" onClick={() => setMenuOpen(false)}><LogIn size={15} /> Sign In / Create Account</a>
+              <a role="menuitem" href="/login" onClick={() => setMenuOpen(false)}><LogIn size={15} /> Sign In / Create Account</a>
             </>}
           </nav>
         </div>
       </header>
 
       <section className="hero" id="home">
-        <div className="hero-copy"><span className="eyebrow"><span className="eyebrow-line" /> LAUNDRY, TAKEN CARE OF</span><h1>Your week,<br /><em>lighter.</em></h1><p>Pickup, expert care, and delivery from the people around your corner.</p><a className="primary-link" href="/auth">Get started <ArrowDownRight size={17} /></a></div>
+        <div className="hero-copy"><span className="eyebrow"><span className="eyebrow-line" /> LAUNDRY, TAKEN CARE OF</span><h1>Your week,<br /><em>lighter.</em></h1><p>Pickup, expert care, and delivery from the people around your corner.</p><a className="primary-link" href="/register">Get started <ArrowDownRight size={17} /></a></div>
         <div className="hero-art" aria-label="Laundry basket illustration"><div className="sun-disc" /><div className="cloth cloth-one" /><div className="cloth cloth-two" /><div className="cloth cloth-three" /><div className="basket"><span /><span /><span /><span /></div><div className="art-caption"><span>CARE, CLOSE TO HOME</span><span>09°00′N 07°36′E</span></div></div>
       </section>
 
@@ -845,7 +845,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="summary-line"><span>Care subtotal</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>
             <div className="summary-line"><span>Pickup + delivery · NGN</span><strong>{naira(deliveryFeeKobo)}</strong></div>
             <div className="summary-line"><span>Estimated total</span><strong>{subtotal ? naira(subtotal + deliveryFeeKobo) : naira(deliveryFeeKobo)}</strong></div>
-            {!user ? <a className="solid-button wide" href="/auth">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}
+            {!user ? <a className="solid-button wide" href="/register">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}
             <p className="secure-note">Secure Paystack or Flutterwave checkout · NGN · verified webhook confirmation</p>
           </div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
 

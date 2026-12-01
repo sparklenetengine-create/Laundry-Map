@@ -785,10 +785,14 @@ app.post('/api/couriers/location', authenticate, asyncHandler(async (req: Authen
 app.post('/api/courier/location', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
   const parsed = z.object({
+    orderId: z.string().uuid().optional(),
     latitude: z.number().min(-90).max(90),
     longitude: z.number().min(-180).max(180),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid courier location' });
+  if (parsed.data.orderId && !await getOrderForActor(parsed.data.orderId, req.user.id, 'COURIER')) {
+    return res.status(404).json({ error: 'Assigned order not found' });
+  }
   const result = await pool.query(
     `INSERT INTO courier_presence (user_id, latitude, longitude, recorded_at)
      SELECT $1, $2, $3, NOW()
@@ -799,6 +803,16 @@ app.post('/api/courier/location', authenticate, asyncHandler(async (req: Authent
     [req.user.id, parsed.data.latitude, parsed.data.longitude],
   );
   if (!result.rows[0]) return res.status(403).json({ error: 'Courier account is not verified' });
+  if (parsed.data.orderId) {
+    await pool.query(
+      `INSERT INTO courier_locations (courier_id, order_id, location, recorded_at)
+       VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, NOW())
+       ON CONFLICT (courier_id, order_id) DO UPDATE
+         SET location = EXCLUDED.location, recorded_at = NOW()`,
+      [req.user.id, parsed.data.orderId, parsed.data.longitude, parsed.data.latitude],
+    );
+    io.to(`order:${parsed.data.orderId}`).emit('driver:location', parsed.data);
+  }
   io.to('role:ADMIN').emit('courier:presence', result.rows[0]);
   res.json({ ok: true, recordedAt: result.rows[0].recorded_at });
 }));
@@ -978,11 +992,26 @@ app.patch('/api/courier/status', authenticate, asyncHandler(async (req: Authenti
   if (!parsed.success) return res.status(400).json({ error: 'Invalid courier availability' });
   const result = await pool.query(
     `UPDATE couriers SET availability_status = $2, updated_at = NOW()
-     WHERE user_id = $1 RETURNING verification_status, availability_status`,
+     WHERE user_id = $1 AND verification_status = 'VERIFIED'
+     RETURNING verification_status, availability_status`,
     [req.user.id, parsed.data.availabilityStatus],
   );
+  if (!result.rows[0]) {
+    const courier = await pool.query('SELECT 1 FROM couriers WHERE user_id = $1', [req.user.id]);
+    return res.status(courier.rows[0] ? 403 : 404).json({
+      error: courier.rows[0] ? 'Courier account is not verified' : 'Courier account not found',
+    });
+  }
+  res.json(result.rows[0]);
+}));
+
+app.get('/api/courier/status', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
+  const result = await pool.query<{ verification_status: string; availability_status: string }>(
+    'SELECT verification_status, availability_status FROM couriers WHERE user_id = $1',
+    [req.user.id],
+  );
   if (!result.rows[0]) return res.status(404).json({ error: 'Courier account not found' });
-  if (result.rows[0].verification_status !== 'VERIFIED') return res.status(403).json({ error: 'Courier account is not verified' });
   res.json(result.rows[0]);
 }));
 
@@ -1324,6 +1353,24 @@ app.put('/api/admin/settings/:key', authenticate, asyncHandler(async (req: Authe
     [key, JSON.stringify(req.body.value), req.user!.id],
   );
   await recordAdminAudit(req.user!.id, 'platform_setting.update', 'setting', key, { value: req.body.value }, req);
+  res.json(result.rows[0]);
+}));
+
+app.put('/api/admin/settings', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const parsed = z.object({
+    key: z.string().trim().min(1).max(100),
+    value: z.record(z.string(), z.unknown()),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A setting key and JSON object value are required' });
+  const result = await pool.query(
+    `INSERT INTO platform_settings (key, value, updated_by, updated_at)
+     VALUES ($1, $2::JSONB, $3, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+     RETURNING key, value, updated_at`,
+    [parsed.data.key, JSON.stringify(parsed.data.value), req.user!.id],
+  );
+  await recordAdminAudit(req.user!.id, 'platform_setting.update', 'setting', parsed.data.key, { value: parsed.data.value }, req);
   res.json(result.rows[0]);
 }));
 

@@ -31,6 +31,15 @@ after(async () => {
   await closeServerDependencies();
 });
 
+test('courier status endpoint enforces courier authorization', async () => {
+  const anonymous = await fetch(`${apiUrl}/api/courier/status`);
+  assert.equal(anonymous.status, 401);
+  const customer = await fetch(`${apiUrl}/api/courier/status`, {
+    headers: { Authorization: `Bearer ${customerToken}` },
+  });
+  assert.equal(customer.status, 403);
+});
+
 test('health endpoint responds over HTTP without data services', async () => {
   const latencies: number[] = [];
   for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -204,6 +213,7 @@ test('all admin and operations routes reject unauthenticated and non-admin calle
     { method: 'GET', path: '/api/admin/disputes' },
     { method: 'PATCH', path: '/api/admin/disputes/7d9d3e51-0912-45ab-8c6a-c41c9e431171' },
     { method: 'PUT', path: '/api/admin/settings/corridor' },
+    { method: 'PUT', path: '/api/admin/settings' },
     { method: 'GET', path: '/api/admin/settings' },
     { method: 'PUT', path: '/api/admin/pricing/7d9d3e51-0912-45ab-8c6a-c41c9e431171/WASH_AND_FOLD' },
     { method: 'POST', path: '/api/admin/refunds/7d9d3e51-0912-45ab-8c6a-c41c9e431171/confirm' },

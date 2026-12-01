@@ -52,6 +52,8 @@ test('accepts a valid production origin and normalizes proxy hop counts', () => 
     'https://laundry.example.com',
     'https://laundry-map-alpha.vercel.app',
     'http://localhost:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3000',
     'https://*.vercel.app',
   ]);
   assert.equal(config.isAllowedOrigin('https://laundry-map-git-main.vercel.app'), true);
@@ -72,8 +74,12 @@ test('accepts CORS_ORIGIN and merges it with WEB_ORIGIN aliases', () => {
     'https://laundry.example.com',
     'https://laundry-map-alpha.vercel.app',
     'http://localhost:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3000',
     'https://*.vercel.app',
   ]);
+  assert.equal(config.isAllowedOrigin('http://127.0.0.1:3000'), true);
+  assert.equal(config.isAllowedOrigin('http://localhost:3001'), true);
 });
 
 test('allows an explicit ALLOWED_ORIGINS list to extend the defaults', () => {
