@@ -1,6 +1,5 @@
-import React from 'react';
-import Home from '../page';
+import { redirect } from 'next/navigation';
 
-export default function CustomerPortal() {
-  return <Home initialPersona="customer" />;
+export default function CustomerRoute() {
+  redirect('/portal/customer');
 }

@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
 
-export default function AdminRedirect() {
-  redirect('/ops-admin');
+export default function AdminRoute() {
+  redirect('/portal/admin');
 }

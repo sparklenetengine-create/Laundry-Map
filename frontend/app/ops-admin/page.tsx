@@ -1,5 +1,5 @@
-import AdminPortal from './AdminPortal';
+import { redirect } from 'next/navigation';
 
 export default function OperationsAdminPage() {
-  return <AdminPortal />;
+  redirect('/portal/admin');
 }

@@ -1,6 +1,5 @@
-import React from 'react';
-import Home from '../page';
+import { redirect } from 'next/navigation';
 
-export default function CourierPortal() {
-  return <Home initialPersona="courier" />;
+export default function CourierRoute() {
+  redirect('/portal/courier');
 }

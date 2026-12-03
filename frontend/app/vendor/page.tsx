@@ -1,6 +1,5 @@
-import React from 'react';
-import Home from '../page';
+import { redirect } from 'next/navigation';
 
-export default function VendorPortal() {
-  return <Home initialPersona="vendor" />;
+export default function VendorRoute() {
+  redirect('/portal/vendor');
 }

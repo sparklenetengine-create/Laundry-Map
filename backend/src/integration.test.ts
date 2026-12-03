@@ -123,6 +123,7 @@ if (!enabled) {
       '006_courier_service_zone.sql',
       '007_corridor_zones.sql',
       '008_portal_features.sql',
+      '009_schema_safety.sql',
     ]);
 
     customerId = await createUser('Customer', 'CUSTOMER');

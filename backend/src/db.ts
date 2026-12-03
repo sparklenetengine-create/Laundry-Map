@@ -12,9 +12,9 @@ const isSupabaseDatabase = databaseHostname.endsWith('.supabase.co') || database
 
 export const pool = new Pool({
   connectionString: databaseConfig.DATABASE_URL,
-  max: 20,
+  max: 5,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+  connectionTimeoutMillis: 10_000,
   ssl: databaseConfig.DATABASE_SSL === 'true'
     ? { rejectUnauthorized: !isSupabaseDatabase }
     : undefined,

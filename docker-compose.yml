@@ -41,6 +41,7 @@ services:
       POSTGRES_DB: laundry_map
       POSTGRES_USER: ${POSTGRES_USER:-laundry}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-laundry}
+      PGOPTIONS: "-c laundry_map.allow_sample_seed=on"
     ports:
       - "5432:5432"
     volumes:

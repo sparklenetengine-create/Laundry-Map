@@ -187,6 +187,13 @@ if (!enabled) {
     assert.equal(vendorRegister.status, 202);
     vendorUserId = vendorRegister.payload.user.id;
     userIds.push(vendorUserId);
+    const pendingVendorSession = await api<{ user: { role: string; approvalStatus: string } }>(
+      '/api/auth/me',
+      vendorRegister.payload.token,
+    );
+    assert.equal(pendingVendorSession.status, 200);
+    assert.equal(pendingVendorSession.payload.user.role, 'VENDOR');
+    assert.equal(pendingVendorSession.payload.user.approvalStatus, 'PENDING_APPROVAL');
 
     const courierRegister = await api<{ user: { id: string } }>(
       '/api/auth/register',
@@ -226,6 +233,28 @@ if (!enabled) {
     const courierLogin = await api<{ token: string }>('/api/auth/login', undefined, { method: 'POST', body: JSON.stringify({ email: `${prefix}-courier@example.test`, password: 'Lifecycle-Courier-Password-123' }) });
     assert.equal(courierLogin.status, 200);
     courierToken = courierLogin.payload.token;
+    assert.equal((await api('/api/vendor/status', vendorToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ operatingHours: { monday: '09:00-17:00' } }),
+    })).status, 200);
+    const vendorCatalog = await api<{ operatingHours: Record<string, unknown>; payoutStatus: string; subaccountConfigured: boolean }>(
+      '/api/vendor/catalog',
+      vendorToken,
+    );
+    assert.equal(vendorCatalog.status, 200);
+    assert.deepEqual(vendorCatalog.payload.operatingHours, { monday: '09:00-17:00' });
+    assert.equal(vendorCatalog.payload.payoutStatus, 'UNVERIFIED');
+    assert.equal(vendorCatalog.payload.subaccountConfigured, false);
+
+    assert.equal((await api('/api/courier/status', courierToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ serviceZone: 'Mararaba' }),
+    })).status, 200);
+    const courierPresence = await api('/api/courier/location', courierToken, {
+      method: 'POST',
+      body: JSON.stringify({ latitude: 8.9939, longitude: 7.5736 }),
+    });
+    assert.equal(courierPresence.status, 200);
 
     const created = await api<{ id: string; subtotalKobo: number; deliveryFeeKobo: number }>('/api/orders', customerToken, {
       method: 'POST',

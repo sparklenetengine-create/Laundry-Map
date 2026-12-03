@@ -19,4 +19,4 @@ COPY --from=build /workspace/backend/package.json backend/package.json
 COPY --from=dependencies /workspace/node_modules node_modules
 COPY --from=dependencies /workspace/backend/node_modules backend/node_modules
 EXPOSE 4000
-CMD ["sh", "-c", "npm run migrate -w @laundry-map/backend && npm run start -w @laundry-map/backend"]
+CMD ["npm", "--prefix", "backend", "run", "start"]

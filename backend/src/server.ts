@@ -19,7 +19,7 @@ import { assignCourier, listCourierJobs, listVendors } from './orders.js';
 import { config } from './config.js';
 import { nairaToKobo, parsePaymentEvent, processPaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } from './payment-events.js';
 import { formatKoboAsNaira, insertBalancedLedgerPair } from './marketplace.js';
-import { serializeError } from './error-serialization.js';
+import { publicDatabaseFailure, serializeError } from './error-serialization.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -161,7 +161,7 @@ app.post('/api/payments/flutterwave/webhook', paymentWebhookLimit, express.raw({
 app.use(express.json({ limit: '32kb' }));
 app.use('/api', createApiRateLimiter());
 
-function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction, allowRegistrationPending = false) {
   try {
     const authorization = req.header('authorization');
     const cookieToken = typeof req.headers.cookie === 'string'
@@ -170,11 +170,22 @@ function authenticate(req: AuthenticatedRequest, res: Response, next: NextFuncti
     const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : cookieToken;
     if (!token) return res.status(401).json({ error: 'Authentication required' });
     req.user = verifyToken(decodeURIComponent(token));
-    if (req.user.registrationPending) return res.status(403).json({ error: 'Partner account is awaiting approval' });
+    if (req.user.registrationPending && !allowRegistrationPending) return res.status(403).json({ error: 'Partner account is awaiting approval' });
     next();
   } catch {
     res.status(401).json({ error: 'Invalid authentication token' });
   }
+}
+
+function setAccessCookie(res: Response, token: string) {
+  res.cookie('laundry_map_access', token, {
+    httpOnly: true,
+    sameSite: config.production ? 'strict' : 'lax',
+    secure: config.production,
+    ...(config.production ? { domain: '.laundrymap.ng' } : {}),
+    maxAge: 12 * 60 * 60 * 1000,
+    path: '/',
+  });
 }
 
 function asyncHandler<T extends Request = Request>(handler: (req: T, res: Response, next: NextFunction) => Promise<unknown>) {
@@ -237,6 +248,7 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
       : requestedRole.data === 'VENDOR'
         ? await registerVendor(req.body, jwtSecret as string, expiresIn)
         : await registerCourier(req.body, jwtSecret as string, expiresIn);
+    setAccessCookie(res, result.token);
     return res.status(requestedRole.data === 'CUSTOMER' ? 201 : 202).json(result);
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid registration', details: error.flatten() });
@@ -249,7 +261,9 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
 
 app.post('/api/auth/register/vendor', asyncHandler(async (req, res) => {
   try {
-    return res.status(202).json(await registerVendor(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m'));
+    const result = await registerVendor(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m');
+    setAccessCookie(res, result.token);
+    return res.status(202).json(result);
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid vendor registration', details: error.flatten() });
     if (error instanceof Error && error.message === 'VENDOR_DETAILS_REQUIRED') return res.status(400).json({ error: 'Vendor business details are required' });
@@ -260,7 +274,9 @@ app.post('/api/auth/register/vendor', asyncHandler(async (req, res) => {
 
 app.post('/api/auth/register/courier', asyncHandler(async (req, res) => {
   try {
-    return res.status(202).json(await registerCourier(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m'));
+    const result = await registerCourier(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m');
+    setAccessCookie(res, result.token);
+    return res.status(202).json(result);
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid courier registration', details: error.flatten() });
     if (error instanceof Error && error.message === 'COURIER_DETAILS_REQUIRED') return res.status(400).json({ error: 'Courier vehicle type and service zone are required' });
@@ -272,13 +288,7 @@ app.post('/api/auth/register/courier', asyncHandler(async (req, res) => {
 app.post('/api/auth/login', asyncHandler(async (req, res) => {
   try {
     const result = await login(req.body, jwtSecret as string, process.env.JWT_EXPIRES_IN ?? '15m');
-    res.cookie('laundry_map_access', result.token, {
-      httpOnly: true,
-      sameSite: config.production ? 'strict' : 'lax',
-      secure: config.production,
-      maxAge: 15 * 60 * 1000,
-      path: '/',
-    });
+    setAccessCookie(res, result.token);
     return res.json(result);
   } catch (error) {
     if (error instanceof z.ZodError) return res.status(400).json({ error: 'Invalid login details' });
@@ -290,13 +300,26 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/auth/logout', (_req, res) => {
-  res.clearCookie('laundry_map_access', { httpOnly: true, sameSite: config.production ? 'strict' : 'lax', secure: config.production, path: '/' });
+  res.clearCookie('laundry_map_access', {
+    httpOnly: true,
+    sameSite: config.production ? 'strict' : 'lax',
+    secure: config.production,
+    ...(config.production ? { domain: '.laundrymap.ng' } : {}),
+    path: '/',
+  });
   res.status(204).end();
 });
 
-app.get('/api/auth/me', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
-  const result = await pool.query<{ id: string; full_name: string; email: string; role: string }>(
-    'SELECT id, full_name, email, role FROM users WHERE id = $1 AND is_active = TRUE',
+app.get('/api/auth/me', (req, res, next) => authenticate(req as AuthenticatedRequest, res, next, true), asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const result = await pool.query<{ id: string; full_name: string; email: string; role: string; approvalStatus: string | null; verificationStatus: string | null; serviceZone: string | null }>(
+    `SELECT u.id, u.full_name, u.email, u.role,
+       v.approval_status AS "approvalStatus",
+       c.verification_status AS "verificationStatus",
+       c.service_zone AS "serviceZone"
+     FROM users u
+     LEFT JOIN vendors v ON v.user_id = u.id
+     LEFT JOIN couriers c ON c.user_id = u.id
+     WHERE u.id = $1 AND u.is_active = TRUE`,
     [req.user!.id],
   );
   if (!result.rows[0]) return res.status(401).json({ error: 'Account not active' });
@@ -701,8 +724,9 @@ app.get('/api/vendor/orders', authenticate, asyncHandler(async (req: Authenticat
 
 app.get('/api/vendor/catalog', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'VENDOR') return res.status(403).json({ error: 'Vendor account required' });
-  const result = await pool.query<{ id: string; business_name: string; service: string | null; price_kobo: string | null; capacity_status: string }>(
-    `SELECT v.id, v.business_name, v.capacity_status, p.service, p.price_kobo
+  const result = await pool.query<{ id: string; business_name: string; service: string | null; price_kobo: string | null; capacity_status: string; operating_hours: Record<string, unknown>; payout_status: string; paystack_subaccount_code: string | null }>(
+    `SELECT v.id, v.business_name, v.capacity_status, v.operating_hours, v.payout_status,
+       v.paystack_subaccount_code, p.service, p.price_kobo
      FROM vendors v LEFT JOIN vendor_service_prices p ON p.vendor_id = v.id
      WHERE v.user_id = $1 ORDER BY p.service`,
     [req.user.id],
@@ -712,6 +736,9 @@ app.get('/api/vendor/catalog', authenticate, asyncHandler(async (req: Authentica
     id: result.rows[0].id,
     business_name: result.rows[0].business_name,
     capacityStatus: result.rows[0].capacity_status,
+    operatingHours: result.rows[0].operating_hours,
+    payoutStatus: result.rows[0].payout_status,
+    subaccountConfigured: Boolean(result.rows[0].paystack_subaccount_code),
     services: result.rows.filter(({ service, price_kobo }) => service && price_kobo).map(({ service, price_kobo }) => ({ service, priceKobo: Number(price_kobo) })),
   });
 }));
@@ -929,6 +956,7 @@ app.get('/api/admin/vendors', authenticate, asyncHandler(async (req: Authenticat
   if (!(await requireAdmin(req, res))) return;
   const result = await pool.query(
     `SELECT v.id, v.business_name, v.address, v.approval_status, v.capacity_status, v.operating_hours, v.service_radius_meters,
+            v.payout_status, (v.paystack_subaccount_code IS NOT NULL) AS subaccount_configured,
             v.is_active, v.user_id, u.full_name, u.email,
             (SELECT COALESCE(json_agg(json_build_object('service', p.service, 'priceKobo', p.price_kobo) ORDER BY p.service), '[]'::json)
              FROM vendor_service_prices p WHERE p.vendor_id = v.id) AS services
@@ -995,13 +1023,19 @@ app.patch('/api/admin/couriers/:id/status', authenticate, asyncHandler(async (re
 
 app.patch('/api/courier/status', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
-  const parsed = z.object({ availabilityStatus: z.enum(['OFFLINE', 'AVAILABLE', 'ON_DELIVERY']) }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Invalid courier availability' });
+  const parsed = z.object({
+    availabilityStatus: z.enum(['OFFLINE', 'AVAILABLE', 'ON_DELIVERY']).optional(),
+    serviceZone: z.enum(['Karu', 'Mararaba', 'Nyanya', 'Lugbe', 'Utako', 'Garki', 'Wuse', 'Maitama', 'Kubwa', 'Gwarinpa', 'Nasarawa', 'Abuja']).optional(),
+  }).refine((value) => value.availabilityStatus !== undefined || value.serviceZone !== undefined).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid courier controls' });
   const result = await pool.query(
-    `UPDATE couriers SET availability_status = $2, updated_at = NOW()
+    `UPDATE couriers SET
+       availability_status = COALESCE($2, availability_status),
+       service_zone = COALESCE($3, service_zone),
+       updated_at = NOW()
      WHERE user_id = $1 AND verification_status = 'VERIFIED'
-     RETURNING verification_status, availability_status`,
-    [req.user.id, parsed.data.availabilityStatus],
+     RETURNING verification_status, availability_status, service_zone`,
+    [req.user.id, parsed.data.availabilityStatus ?? null, parsed.data.serviceZone ?? null],
   );
   if (!result.rows[0]) {
     const courier = await pool.query('SELECT 1 FROM couriers WHERE user_id = $1', [req.user.id]);
@@ -1014,8 +1048,8 @@ app.patch('/api/courier/status', authenticate, asyncHandler(async (req: Authenti
 
 app.get('/api/courier/status', authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
   if (req.user?.role !== 'COURIER') return res.status(403).json({ error: 'Courier account required' });
-  const result = await pool.query<{ verification_status: string; availability_status: string }>(
-    'SELECT verification_status, availability_status FROM couriers WHERE user_id = $1',
+  const result = await pool.query<{ verification_status: string; availability_status: string; service_zone: string | null }>(
+    'SELECT verification_status, availability_status, service_zone FROM couriers WHERE user_id = $1',
     [req.user.id],
   );
   if (!result.rows[0]) return res.status(404).json({ error: 'Courier account not found' });
@@ -1467,6 +1501,8 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   }
   console.error(JSON.stringify({ event: 'http_request_failed', err: serializeError(error) }));
   if (res.headersSent) return;
+  const databaseFailure = publicDatabaseFailure(error);
+  if (databaseFailure) return res.status(databaseFailure.status).json({ error: databaseFailure.error });
   res.status(500).json({ error: 'Internal server error' });
 });
 

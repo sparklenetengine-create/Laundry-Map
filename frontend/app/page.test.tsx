@@ -2,15 +2,27 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import Home from './page.js';
-import VendorPortal from './vendor/page.js';
-import CourierPortal from './courier/page.js';
+import { NextRequest } from 'next/server';
+import LandingPage from './page.js';
+import Workspace from './components/Workspace.js';
 import AdminPortal from './ops-admin/AdminPortal.js';
-import { metadata as operationsAdminMetadata } from './ops-admin/layout.js';
+import { metadata as operationsAdminMetadata } from './portal/admin/layout.js';
 import { resolveApiBaseUrl } from './api-client.js';
+import { proxy } from '../proxy.js';
 
-test('customer home renders the pilot service catalog and persona navigation', () => {
-  const markup = renderToStaticMarkup(createElement(Home));
+test('frontpage is a portal-entry page with address and corridor preview', () => {
+  const markup = renderToStaticMarkup(createElement(LandingPage));
+
+  assert.match(markup, /Choose your portal/);
+  assert.match(markup, /action="\/portal\/customer"/);
+  assert.match(markup, /Pickup address/);
+  assert.match(markup, /Service area/);
+  assert.match(markup, /Operations admin/);
+  assert.doesNotMatch(markup, /Choose your care|ORDER PREVIEW|LIVE SERVICE AREA/);
+});
+
+test('customer portal workspace retains live booking and tracking features', () => {
+  const markup = renderToStaticMarkup(createElement(Workspace, { initialPersona: 'customer' }));
 
   assert.match(markup, /Choose your care/);
   assert.match(markup, /Wash &amp; fold/);
@@ -33,24 +45,35 @@ test('customer home renders the pilot service catalog and persona navigation', (
   assert.match(markup, /Pickup \+ delivery · NGN/);
   assert.match(markup, /href="\/register"/);
   assert.doesNotMatch(markup, /Explore the demo|Karu Fresh Fold|DEMO DIRECTORY/);
-  assert.match(markup, /Menu \/ Account/);
   assert.match(markup, /Customer Portal/);
   assert.match(markup, /Vendor Partner Portal/);
   assert.match(markup, /Courier Portal/);
-  assert.doesNotMatch(markup, /href="\/(?:ops-admin|admin)(?:\/|")|>Admin</);
 });
 
-test('vendor and courier routes open their role-gated workspaces', () => {
-  const vendorMarkup = renderToStaticMarkup(createElement(VendorPortal));
-  const courierMarkup = renderToStaticMarkup(createElement(CourierPortal));
+test('unauthenticated portal requests redirect to the selected role login and preserve preview data', () => {
+  const request = new NextRequest('https://laundrymap.ng/portal/customer?pickup=Main%20Street&zone=Karu');
+  const response = proxy(request);
+
+  assert.equal(response?.status, 307);
+  assert.match(response?.headers.get('location') ?? '', /\/login\?/);
+  assert.match(response?.headers.get('location') ?? '', /role=CUSTOMER/);
+  assert.match(response?.headers.get('location') ?? '', /returnTo=%2Fportal%2Fcustomer/);
+});
+
+test('non-production portal requests reach the server-verified client guard', () => {
+  const response = proxy(new NextRequest('https://laundry-map-preview.vercel.app/portal/vendor'));
+
+  assert.equal(response?.headers.get('x-middleware-next'), '1');
+});
+
+test('vendor and courier routes expose their respective sign-in workspaces', () => {
+  const vendorMarkup = renderToStaticMarkup(createElement(Workspace, { initialPersona: 'vendor' }));
+  const courierMarkup = renderToStaticMarkup(createElement(Workspace, { initialPersona: 'courier' }));
 
   assert.match(vendorMarkup, /Incoming orders/);
-  assert.match(vendorMarkup, /Partner accounts are provisioned/);
   assert.match(vendorMarkup, /Continue to vendor sign in/);
-  assert.doesNotMatch(vendorMarkup, /New to Laundry Map\? Create an account/);
   assert.match(courierMarkup, /Routes ready to run/);
-  assert.match(courierMarkup, /Partner and courier accounts are verified/);
-  assert.doesNotMatch(vendorMarkup + courierMarkup, /href="\/(?:ops-admin|admin)(?:\/|")|>Admin</);
+  assert.match(courierMarkup, /Continue to courier sign in/);
 });
 
 test('admin controls stay hidden until an administrator token is verified', () => {
@@ -60,7 +83,7 @@ test('admin controls stay hidden until an administrator token is verified', () =
   assert.doesNotMatch(markup, /<button|<input|\/api\/admin\//);
 });
 
-test('operations admin routes are excluded from search indexing', () => {
+test('operations admin portal is excluded from search indexing', () => {
   assert.deepEqual(operationsAdminMetadata.robots, { index: false, follow: false });
 });
 

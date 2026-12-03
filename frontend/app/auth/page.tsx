@@ -25,9 +25,9 @@ const personaLabels: Record<Persona, string> = {
   COURIER: 'Courier',
 };
 const workspacePaths: Record<Persona, string> = {
-  CUSTOMER: '/customer',
-  VENDOR: '/vendor',
-  COURIER: '/courier',
+  CUSTOMER: '/portal/customer',
+  VENDOR: '/portal/vendor',
+  COURIER: '/portal/courier',
 };
 
 export default function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 'register' }) {
@@ -91,13 +91,19 @@ export default function AuthPage({ initialMode = 'login' }: { initialMode?: 'log
         throw new Error(`This account belongs to the ${accountType} workspace. Select that role to sign in.`);
       }
       if (result.user.role === 'ADMIN') {
+        localStorage.removeItem('laundryMapToken');
+        localStorage.removeItem('laundryMapUser');
         localStorage.setItem('laundryMapAdminToken', result.token);
-        router.replace('/ops-admin');
+        router.replace('/portal/admin');
         return;
       }
+      localStorage.removeItem('laundryMapAdminToken');
       localStorage.setItem('laundryMapToken', result.token);
       localStorage.setItem('laundryMapUser', JSON.stringify(result.user));
-      router.replace(workspacePaths[result.user.role]);
+      const portalPath = workspacePaths[result.user.role];
+      const returnTo = new URLSearchParams(window.location.search).get('returnTo');
+      const destination = returnTo === portalPath || returnTo?.startsWith(`${portalPath}?`) ? returnTo : portalPath;
+      router.replace(destination);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Unable to authenticate. Check your connection and try again.');
     } finally {

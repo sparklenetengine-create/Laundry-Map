@@ -1,3 +1,11 @@
+DO $$
+BEGIN
+  IF current_setting('laundry_map.allow_sample_seed', TRUE) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'Sample accounts are disabled. Set laundry_map.allow_sample_seed=on for an explicit local seed run.';
+  END IF;
+END
+$$;
+
 INSERT INTO users (full_name, email, phone, password_hash, role)
 VALUES
   ('Mararaba Wash Hub', 'hello@mararabawash.example', '+2348000000101', '$2a$12$4Gx8ovRK5ZP/5AKjKB07juHIwPz7ycfYbHnZHRe9v9icGyvTrN.Uq', 'VENDOR'),

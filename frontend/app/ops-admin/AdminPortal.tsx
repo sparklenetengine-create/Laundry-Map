@@ -303,7 +303,7 @@ export default function AdminPortal() {
             <button key={item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{item}</button>
           ))}
         </nav>
-        <button className="admin-signout" onClick={() => { localStorage.removeItem('laundryMapAdminToken'); setAuthorized(false); setToken(''); window.location.replace('/ops-admin/login'); }}>Sign out</button>
+        <button className="admin-signout" onClick={() => { void fetchApi('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('laundryMapAdminToken'); localStorage.removeItem('laundryMapToken'); localStorage.removeItem('laundryMapUser'); setAuthorized(false); setToken(''); window.location.replace('/ops-admin/login'); }}>Sign out</button>
       </aside>
       <section className="admin-content">
         <header><span>OPERATIONS</span><h1>{tab}</h1></header>
@@ -332,6 +332,7 @@ export default function AdminPortal() {
                 </div>
                 {tab === 'vendors' && typeof row.id === 'string' && (
                   <>
+                    <p className="payout-status">Payout status: <strong>{String(row.payout_status ?? 'UNKNOWN')}</strong> · Paystack subaccount {row.subaccount_configured === true ? 'configured' : 'not configured'}</p>
                     <div className="admin-actions">
                       <button onClick={() => vendorStatus(row.id as string, 'ACTIVE')}>Approve / activate</button>
                       <button onClick={() => vendorStatus(row.id as string, 'SUSPENDED')}>Suspend</button>

@@ -26,8 +26,10 @@ export default function OperationsAdminLogin() {
       if (payload.user?.role !== 'ADMIN' || typeof payload.token !== 'string') {
         throw new Error('Administrator account required');
       }
+      localStorage.removeItem('laundryMapToken');
+      localStorage.removeItem('laundryMapUser');
       localStorage.setItem('laundryMapAdminToken', payload.token);
-      window.location.replace('/ops-admin');
+      window.location.replace('/portal/admin');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Login failed');
     } finally {

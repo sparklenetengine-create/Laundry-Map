@@ -29,15 +29,15 @@ This repository is an npm-workspaces monorepo. It includes a Next.js Progressive
 
 ## Capabilities
 
-- Customer, vendor, and courier workspaces in one responsive PWA (`/customer`, `/vendor`, and `/courier`), plus an isolated operations portal at `/ops-admin` with sign-in at `/ops-admin/login`.
-- Wash & Fold, Express 6h, Dry Cleaning, Duvet & Bedding, and Ironing services with vendor-specific NGN catalog pricing and quantities.
-- Nearby vendor search using PostGIS geography and Karu/Mararaba pilot seed data.
+- Dedicated, role-protected customer, vendor, courier, and operations portals at `/portal/customer`, `/portal/vendor`, `/portal/courier`, and `/portal/admin`; `/` is a public portal-entry page with address/corridor preview.
+- Wash & Fold, Dry Cleaning, Ironing, Express 6h, Duvet & Bedding, and Ironing Only with vendor-specific NGN catalog pricing and quantities.
+- Nearby vendor search uses live PostGIS records; production migrations do not seed sample partners or accounts.
 - Interactive zone-focused map for Karu, Mararaba, Nyanya, Lugbe, Utako, Garki, Wuse, Maitama, Kubwa, Gwarinpa, Nasarawa, and Abuja, with live vendor prices and subscribed courier locations.
 - Transactional order creation, status history, server-calculated commission, and row-locked state transitions.
 - Paystack and Flutterwave checkout initialization with signed, idempotent webhooks and payment-reconciliation logging.
 - Two-minute vendor acceptance window with automatic expiry, first-come courier assignment, dual-leg routing, and customer delivery-code verification.
 - Operations-only refund confirmation for paid orders awaiting reconciliation, with a transactional audit record.
-- Admin sign-in and portal routes are excluded from indexing and omitted from public persona navigation. Admin APIs verify the JWT `ADMIN` role on every request.
+- Admin sign-in and portal routes are excluded from indexing. Admin APIs verify the JWT `ADMIN` role on every request.
 - Operations tools for platform metrics, account search/status, vendor approval/operating hours/catalog prices, courier verification/availability, order/refund review, and corridor settings.
 - Vendor storefront capacity controls and self-managed rate cards; courier online/offline and persisted location controls with role-specific payout ledgers.
 - Protected operations tools for manual courier assignment, payment webhook/reconciliation logs, and dispute resolution.
@@ -169,7 +169,7 @@ npm ci
 npm run dev
 ```
 
-The backend loads `backend/.env`; Next.js loads `frontend/.env.local`. Apply pending schema changes with `npm run migrate:dev -w @laundry-map/backend` after the database is available. To stop the data services, run `docker compose --profile development down`. The named database volume persists across restarts. The image initialization scripts seed only a new, empty data directory; later schema changes use the migration runner.
+The backend loads `backend/.env`; Next.js loads `frontend/.env.local`. Apply pending schema changes with `npm run migrate:dev -w @laundry-map/backend` after the database is available. To stop the data services, run `docker compose --profile development down`. The named database volume persists across restarts. The development-only PostgreSQL service explicitly enables the sample vendor SQL seed on first initialization; production deployments do not apply it.
 
 To create local test accounts after migrations, set `SEED_PASSWORD` in `backend/.env` (minimum 12 characters) and run `npm run seed -w @laundry-map/backend`. The script is disabled in production and idempotently creates `customer@laundry-map.test`, `vendor@laundry-map.test`, `courier@laundry-map.test`, and `admin@laundry-map.test` using that local password.
 
@@ -198,7 +198,7 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
 | `CORS_ORIGIN` | API | Additional comma-separated browser origins; HTTPS is mandatory in production. `https://laundry-map-alpha.vercel.app` is explicitly allowed alongside configured origins. |
 | `ALLOWED_ORIGINS` | API | Comma-separated CORS allowlist. HTTPS Vercel preview subdomains, the deployed Laundry Map frontend, and localhost development are included by default. |
-| `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
+| `DATABASE_URL` | API | PostgreSQL connection string; Supabase direct and pooler URLs are supported. Production value must be supplied by the deployment secret store. |
 | `DATABASE_SSL` | API | Must be `true` in production; Supabase PostgreSQL connections use TLS with pooler-compatible certificate handling. |
 | Supabase service-role key | API | Not required: PostgreSQL persistence uses `pg` and `DATABASE_URL` directly. |
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
@@ -242,10 +242,10 @@ Do not commit `.env` files, production keys, credentials, or customer data. Exam
 
 ### Operations Admin
 
-- Sign in only at `/ops-admin/login`; `/admin` redirects to the protected portal route.
+- Sign in at `/ops-admin/login`; successful authentication opens `/portal/admin`. `/admin` and `/ops-admin` redirect to the protected portal.
 - The portal verifies its saved JWT against the admin overview endpoint before rendering controls. The API independently checks `ADMIN` role authorization on every admin and operations request.
 - Search and activate/suspend accounts; manage vendor approval, operating hours, and NGN catalog prices; manage courier verification and availability; inspect metrics, orders, refunds, and platform settings.
-- Public customer/vendor/courier navigation does not link to the operations portal. These routes set `noindex, nofollow` metadata.
+- The frontpage links to all four portals. The admin portal sets `noindex, nofollow`; production portal requests require the shared `.laundrymap.ng` session cookie at the proxy, and the portal verifies role against the API before rendering controls. Preview and local hosts use the same server-verified client guard.
 
 ## API Reference
 
@@ -470,12 +470,14 @@ The Render pre-deploy command applies the tracked migrations with the advisory-l
 Implemented production controls:
 
 - Runtime validation requires a 32-character `JWT_SECRET`, valid `WEB_ORIGIN`, and an HTTPS `NEXT_PUBLIC_API_URL` in production. Production database connections require `DATABASE_SSL=true`; Redis requires authenticated `rediss://`.
+- PostgreSQL pool size is capped at five connections per API instance. Migration advisory locks are transaction-scoped, so serialized schema updates work through transaction-mode Supabase poolers.
 - Runtime validation requires separate `OTP_ENCRYPTION_KEY` material (at least 32 UTF-8 bytes); AES-GCM delivery codes no longer depend on `JWT_SECRET`.
 - Runtime validation requires an explicit positive `COURIER_FEE_KOBO` in production; the pricing endpoint and order creation use the same validated value.
 - The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT/OTP-encryption keys; it has no development credential fallback and does not start local database services.
-- `npm run migrate -w @laundry-map/backend` serializes deploys with a PostgreSQL advisory lock, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies each SQL migration transactionally, and rejects edits to already-applied migrations. Existing databases with the original `users` table are baselined at `001_init.sql`; new databases apply it before later migrations.
+- `npm run migrate -w @laundry-map/backend` uses transaction-scoped PostgreSQL advisory locks, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies migrations transactionally, and rejects edits to already-applied migrations. Transaction-scoped locks support Supabase transaction poolers. Existing databases with the original schema are baselined at `001_init.sql`; new databases apply it before later migrations. The backend start command also checks/applies pending migrations before serving requests.
 - Migration `006_courier_service_zone.sql` adds the corridor service-zone field used by courier registration.
 - Migration `008_portal_features.sql` adds the expanded laundry service types, storefront capacity, courier presence, seed-order idempotency, and dispute tracking without modifying earlier migrations.
+- Migration `009_schema_safety.sql` verifies PostGIS/pgcrypto availability and repairs the payment status check and vendor acceptance deadline index idempotently.
 - Payment webhook event IDs and payload hashes are stored transactionally. Reconciliation-required payments and cancellation races are recorded for operational follow-up.
 - Unaccepted paid orders are expired by a periodic worker, using row locks and reconciliation logging. The admin-only refund route records confirmation of a refund performed through the payment provider; provider refund execution is not automated.
 - CI provisions PostgreSQL/PostGIS and Redis, runs migrations and database-backed integration tests, and checks type safety, test coverage, and the production build.
@@ -490,8 +492,8 @@ The Compose `production` profile is an application container deployment template
 
 - Paystack and Flutterwave checkout initialization and webhook verification are implemented. Provider sandbox settlement and database-backed delivery/retry behavior still require staging verification.
 - Provider refund execution is not implemented. Operations must refund through the provider dashboard or another approved process before using the admin-only confirmation route. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
-- There is no automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The isolated operations portal is not linked from public marketplace navigation.
-- Render's pre-deploy step is the authoritative production schema installer: `npm run migrate -w @laundry-map/backend`. It applies the tracked PostGIS schema and migrations; do not run `002_seed.sql` or the sample-account seed against production. Real vendors and prices must be registered through onboarding/admin workflows.
-- Tests include database-backed migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out cases; their latest execution is pending CI. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
+- There is no automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The address preview accepts a service zone and text address; coordinates are still chosen from browser GPS or the selected corridor center.
+- Render's pre-deploy step and backend startup both run the idempotent schema installer: `npm run migrate -w @laundry-map/backend`. It applies the tracked PostGIS schema and migrations; do not run `002_seed.sql` or the sample-account seed against production. The SQL sample seed requires the explicit `laundry_map.allow_sample_seed=on` setting, and the sample-account script rejects `NODE_ENV=production`. Real vendors and prices must be registered through onboarding/admin workflows.
+- Database-backed tests cover migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out; they run when PostgreSQL/PostGIS and Redis are available and are otherwise skipped. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
 
 See [LICENSE](LICENSE) for license terms.
