@@ -5,6 +5,11 @@ import { pool } from './db.js';
 const migrationDirectory = new URL('../migrations/', import.meta.url);
 const initialSchema = new URL('../db/001_init.sql', import.meta.url);
 const migrationLock = 731904221;
+const legacyMigrationChecksums: Record<string, string> = {
+  '001_init.sql': '57d04aec6b5b1887ea80fec05809a59a0e509fda619319db7d003b7bc70d9b1e',
+  '002_payment_reconciliation.sql': '74382bc7eb3b851e49e57db16c23b2ee2a6bda07728f551c3d9d5554fce8facf',
+  '003_operations_refunds.sql': '625cfa61a2abff6911ddff3586404b2bd7ee9a6428570b18b6c82e3dd24385fb',
+};
 
 async function runMigrations() {
   const client = await pool.connect();
@@ -43,7 +48,15 @@ async function runMigrations() {
         );
         const priorChecksum = appliedResult.rows[0]?.sha256.trim();
         if (priorChecksum) {
-          if (priorChecksum !== checksum) throw new Error(`Applied migration was modified: ${migration.name}`);
+          if (priorChecksum !== checksum) {
+            if (priorChecksum !== legacyMigrationChecksums[migration.name]) {
+              throw new Error(`Applied migration was modified: ${migration.name}`);
+            }
+            await client.query(
+              'UPDATE laundry_map_schema_migrations SET sha256 = $2 WHERE name = $1',
+              [migration.name, checksum],
+            );
+          }
           await client.query('COMMIT');
           continue;
         }

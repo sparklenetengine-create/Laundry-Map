@@ -1,14 +1,23 @@
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-CREATE TYPE user_role AS ENUM ('CUSTOMER', 'VENDOR', 'COURIER', 'ADMIN');
-CREATE TYPE order_status AS ENUM (
-  'CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP', 'PICKED_UP', 'AT_LAUNDROMAT',
-  'PROCESSING', 'READY_FOR_DELIVERY', 'DRIVER_ASSIGNED_FOR_DROPOFF', 'DELIVERED', 'CANCELLED'
-);
-CREATE TYPE laundry_service AS ENUM ('WASH_AND_FOLD', 'DRY_CLEANING', 'IRONING');
+DO $$ BEGIN
+  CREATE TYPE user_role AS ENUM ('CUSTOMER', 'VENDOR', 'COURIER', 'ADMIN');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  CREATE TYPE order_status AS ENUM (
+    'CREATED', 'DRIVER_ASSIGNED_FOR_PICKUP', 'PICKED_UP', 'AT_LAUNDROMAT',
+    'PROCESSING', 'READY_FOR_DELIVERY', 'DRIVER_ASSIGNED_FOR_DROPOFF', 'DELIVERED', 'CANCELLED'
+  );
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  CREATE TYPE laundry_service AS ENUM ('WASH_AND_FOLD', 'DRY_CLEANING', 'IRONING');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   full_name TEXT NOT NULL CHECK (char_length(full_name) BETWEEN 2 AND 120),
   email TEXT NOT NULL UNIQUE,
@@ -20,7 +29,7 @@ CREATE TABLE users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE vendors (
+CREATE TABLE IF NOT EXISTS vendors (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL UNIQUE REFERENCES users(id),
   business_name TEXT NOT NULL,
@@ -30,9 +39,9 @@ CREATE TABLE vendors (
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX vendors_location_gix ON vendors USING GIST (location);
+CREATE INDEX IF NOT EXISTS vendors_location_gix ON vendors USING GIST (location);
 
-CREATE TABLE orders (
+CREATE TABLE IF NOT EXISTS orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_id UUID NOT NULL REFERENCES users(id),
   vendor_id UUID NOT NULL REFERENCES vendors(id),
@@ -53,11 +62,11 @@ CREATE TABLE orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX orders_customer_created_idx ON orders (customer_id, created_at DESC);
-CREATE INDEX orders_vendor_status_created_idx ON orders (vendor_id, status, created_at);
-CREATE INDEX orders_courier_status_idx ON orders (courier_id, status);
+CREATE INDEX IF NOT EXISTS orders_customer_created_idx ON orders (customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS orders_vendor_status_created_idx ON orders (vendor_id, status, created_at);
+CREATE INDEX IF NOT EXISTS orders_courier_status_idx ON orders (courier_id, status);
 
-CREATE TABLE order_items (
+CREATE TABLE IF NOT EXISTS order_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   service laundry_service NOT NULL,
@@ -65,16 +74,16 @@ CREATE TABLE order_items (
   unit_price_kobo BIGINT NOT NULL CHECK (unit_price_kobo > 0)
 );
 
-CREATE TABLE order_status_history (
+CREATE TABLE IF NOT EXISTS order_status_history (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   status order_status NOT NULL,
   changed_by UUID REFERENCES users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX order_status_history_order_idx ON order_status_history (order_id, created_at);
+CREATE INDEX IF NOT EXISTS order_status_history_order_idx ON order_status_history (order_id, created_at);
 
-CREATE TABLE payments (
+CREATE TABLE IF NOT EXISTS payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id UUID NOT NULL REFERENCES orders(id),
   provider TEXT NOT NULL CHECK (provider IN ('PAYSTACK', 'FLUTTERWAVE')),
@@ -85,9 +94,9 @@ CREATE TABLE payments (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (provider, provider_reference)
 );
-CREATE INDEX payments_order_idx ON payments (order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS payments_order_idx ON payments (order_id, created_at DESC);
 
-CREATE TABLE courier_locations (
+CREATE TABLE IF NOT EXISTS courier_locations (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   courier_id UUID NOT NULL REFERENCES users(id),
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -95,10 +104,10 @@ CREATE TABLE courier_locations (
   recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (courier_id, order_id)
 );
-CREATE INDEX courier_locations_order_time_idx ON courier_locations (order_id, recorded_at DESC);
-CREATE INDEX courier_locations_location_gix ON courier_locations USING GIST (location);
+CREATE INDEX IF NOT EXISTS courier_locations_order_time_idx ON courier_locations (order_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS courier_locations_location_gix ON courier_locations USING GIST (location);
 
-CREATE TABLE vendor_service_prices (
+CREATE TABLE IF NOT EXISTS vendor_service_prices (
   vendor_id UUID NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
   service laundry_service NOT NULL,
   price_kobo BIGINT NOT NULL CHECK (price_kobo > 0),
