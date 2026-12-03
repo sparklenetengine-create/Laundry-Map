@@ -188,6 +188,11 @@ if (!enabled) {
     assert.match(column.rows[0].type, /^geography\(Point,4326\)$/i);
     const vendors = await listVendors(8.9912, 7.6031);
     assert.ok(vendors.some((vendor) => vendor.id === vendorId));
+    await pool.query("UPDATE vendors SET approval_status = 'PENDING_APPROVAL' WHERE id = $1", [vendorId]);
+    assert.ok(!(await listVendors(8.9912, 7.6031)).some((vendor) => vendor.id === vendorId));
+    await pool.query("UPDATE vendors SET approval_status = 'ACTIVE', service_radius_meters = 1000 WHERE id = $1", [vendorId]);
+    assert.ok(!(await listVendors(8.95, 7.6031)).some((vendor) => vendor.id === vendorId));
+    await pool.query("UPDATE vendors SET service_radius_meters = 15000 WHERE id = $1", [vendorId]);
   });
 
   test('creates priced orders transactionally, protects courier assignment, and verifies delivery OTP independently of JWT rotation', async () => {

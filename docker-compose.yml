@@ -84,6 +84,7 @@ services:
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be an authenticated rediss:// secret}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must come from the deployment secret store}
       OTP_ENCRYPTION_KEY: ${OTP_ENCRYPTION_KEY:?OTP_ENCRYPTION_KEY must come from the deployment secret store}
+      COURIER_FEE_KOBO: ${COURIER_FEE_KOBO:?Set the courier fee in integer kobo}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
       WEB_ORIGIN: ${WEB_ORIGIN:?Set the public HTTPS WEB_ORIGIN}
       CORS_ORIGIN: ${CORS_ORIGIN:?Set the public HTTPS CORS_ORIGIN}

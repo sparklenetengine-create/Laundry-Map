@@ -12,15 +12,18 @@ const partnerSchema = z.object({
   BUSINESS_ADDRESS: z.string().trim().min(5).max(500).optional(),
   LATITUDE: z.coerce.number().min(-90).max(90).optional(),
   LONGITUDE: z.coerce.number().min(-180).max(180).optional(),
-  WASH_AND_FOLD_PRICE_NAIRA: z.coerce.number().positive().default(2500),
-  DRY_CLEANING_PRICE_NAIRA: z.coerce.number().positive().default(5000),
-  IRONING_PRICE_NAIRA: z.coerce.number().positive().default(1500),
+  WASH_AND_FOLD_PRICE_NAIRA: z.coerce.number().positive().optional(),
+  DRY_CLEANING_PRICE_NAIRA: z.coerce.number().positive().optional(),
+  IRONING_PRICE_NAIRA: z.coerce.number().positive().optional(),
 }).superRefine((value, context) => {
   if (value.PARTNER_ROLE === 'VENDOR') {
     if (!value.BUSINESS_NAME) context.addIssue({ code: 'custom', path: ['BUSINESS_NAME'], message: 'Required for vendor accounts' });
     if (!value.BUSINESS_ADDRESS) context.addIssue({ code: 'custom', path: ['BUSINESS_ADDRESS'], message: 'Required for vendor accounts' });
     if (value.LATITUDE === undefined) context.addIssue({ code: 'custom', path: ['LATITUDE'], message: 'Required for vendor accounts' });
     if (value.LONGITUDE === undefined) context.addIssue({ code: 'custom', path: ['LONGITUDE'], message: 'Required for vendor accounts' });
+    if (value.WASH_AND_FOLD_PRICE_NAIRA === undefined) context.addIssue({ code: 'custom', path: ['WASH_AND_FOLD_PRICE_NAIRA'], message: 'Required for vendor accounts' });
+    if (value.DRY_CLEANING_PRICE_NAIRA === undefined) context.addIssue({ code: 'custom', path: ['DRY_CLEANING_PRICE_NAIRA'], message: 'Required for vendor accounts' });
+    if (value.IRONING_PRICE_NAIRA === undefined) context.addIssue({ code: 'custom', path: ['IRONING_PRICE_NAIRA'], message: 'Required for vendor accounts' });
   }
 });
 
@@ -54,6 +57,7 @@ if (!parsed.success) {
         ['IRONING', data.IRONING_PRICE_NAIRA],
       ] as const;
       for (const [service, priceNaira] of prices) {
+        if (priceNaira === undefined) throw new Error(`Missing ${service} price`);
         const priceKobo = Math.round(priceNaira * 100);
         if (!Number.isSafeInteger(priceKobo)) throw new Error(`Invalid ${service} price`);
         await client.query(

@@ -19,6 +19,7 @@ import { assignCourier, listCourierJobs, listVendors } from './orders.js';
 import { config } from './config.js';
 import { nairaToKobo, parsePaymentEvent, processPaymentEvent, verifyFlutterwaveSignature, verifyPaystackSignature } from './payment-events.js';
 import { formatKoboAsNaira, insertBalancedLedgerPair } from './marketplace.js';
+import { serializeError } from './error-serialization.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -44,6 +45,12 @@ const isIntegrationTestEnvironment = process.env.RUN_INTEGRATION_TESTS === 'true
 const useRedisAdapter = !isTestEnvironment || isIntegrationTestEnvironment;
 const redis = new Redis(process.env.REDIS_URL!, { maxRetriesPerRequest: null, lazyConnect: !useRedisAdapter });
 const redisSub = redis.duplicate();
+redis.on('error', (error) => {
+  console.error(JSON.stringify({ event: 'redis_connection_failed', err: serializeError(error) }));
+});
+redisSub.on('error', (error) => {
+  console.error(JSON.stringify({ event: 'redis_subscriber_connection_failed', err: serializeError(error) }));
+});
 if (useRedisAdapter) {
   await Promise.all([redis.ping(), redisSub.ping()]);
   io.adapter(createAdapter(redis, redisSub));
@@ -205,7 +212,8 @@ app.get('/api/health', asyncHandler(async (_req, res) => {
   try {
     await pool.query('SELECT 1');
     res.status(200).json({ status: 'ok', db: 'connected', timestamp: new Date().toISOString() });
-  } catch {
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'database_health_check_failed', err: serializeError(error) }));
     res.status(503).json({ status: 'unavailable', db: 'disconnected', timestamp: new Date().toISOString() });
   }
 }));
@@ -213,7 +221,8 @@ app.get('/health/ready', asyncHandler(async (_req, res) => {
   try {
     await Promise.all([pool.query('SELECT 1'), redis.ping()]);
     res.json({ status: 'ready' });
-  } catch {
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'service_readiness_check_failed', err: serializeError(error) }));
     res.status(503).json({ status: 'unavailable' });
   }
 }));
@@ -341,9 +350,7 @@ app.get('/api/vendors', asyncHandler(async (req, res) => {
 }));
 
 app.get('/api/pricing', (_req, res) => {
-  const fee = process.env.COURIER_FEE_KOBO ?? '150000';
-  if (!/^\d+$/.test(fee) || !Number.isSafeInteger(Number(fee))) return res.status(503).json({ error: 'Delivery pricing is not configured' });
-  res.json({ deliveryFeeKobo: Number(fee), currency: 'NGN' });
+  res.json({ deliveryFeeKobo: Number(config.COURIER_FEE_KOBO), currency: 'NGN' });
 });
 
 app.get(['/api/bank/resolve', '/api/payments/bank/resolve'], authenticate, asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -546,7 +553,7 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
     result = await response.json() as typeof result;
   } catch (error) {
     await pool.query("UPDATE payments SET status = 'FAILED', updated_at = NOW() WHERE provider = $1 AND provider_reference = $2", [provider.data, reference]);
-    console.error(JSON.stringify({ event: 'payment_checkout_initialization_failed', provider: provider.data, reference, error: error instanceof Error ? error.name : 'unknown' }));
+    console.error(JSON.stringify({ event: 'payment_checkout_initialization_failed', provider: provider.data, reference, err: serializeError(error) }));
     return res.status(502).json({ error: 'Unable to initialize payment' });
   }
   const authorizationUrl = isPaystack ? result.data?.authorization_url : result.data?.link;
@@ -1458,7 +1465,7 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request body' });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body too large' });
   }
-  console.error(JSON.stringify({ event: 'http_request_failed', error: error instanceof Error ? error.name : 'unknown' }));
+  console.error(JSON.stringify({ event: 'http_request_failed', err: serializeError(error) }));
   if (res.headersSent) return;
   res.status(500).json({ error: 'Internal server error' });
 });
@@ -1472,7 +1479,7 @@ const vendorAcceptanceSweep = !isTestEnvironment ? setInterval(() => {
       io.to(`user:${order.vendorUserId}`).emit('order:status', event);
     }
   }).catch((error: unknown) => {
-    console.error(JSON.stringify({ event: 'vendor_acceptance_timeout_sweep_failed', error: error instanceof Error ? error.name : 'unknown' }));
+    console.error(JSON.stringify({ event: 'vendor_acceptance_timeout_sweep_failed', err: serializeError(error) }));
   });
 }, 5_000) : undefined;
 vendorAcceptanceSweep?.unref();

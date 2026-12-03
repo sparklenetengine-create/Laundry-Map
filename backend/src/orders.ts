@@ -76,9 +76,7 @@ export async function createOrder(input: CreateOrderInput) {
     const prices = new Map(priceResult.rows.map((row) => [row.service, BigInt(row.price_kobo)]));
     if (input.items.some((item) => !prices.has(item.service))) throw new Error('SERVICE_UNAVAILABLE');
     const subtotal = input.items.reduce((total, item) => total + BigInt(item.quantity) * prices.get(item.service)!, 0n);
-    const deliveryFeeText = process.env.COURIER_FEE_KOBO ?? '150000';
-    if (!/^\d+$/.test(deliveryFeeText)) throw new Error('INVALID_ORDER_TOTAL');
-    const deliveryFee = BigInt(deliveryFeeText);
+    const deliveryFee = BigInt(config.COURIER_FEE_KOBO);
     const split = calculateOrderSplit(subtotal, deliveryFee, BigInt(vendor.rows[0].commission_basis_points));
     if (split.totalKobo > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new Error('INVALID_ORDER_TOTAL');
@@ -538,25 +536,18 @@ export async function listVendors(latitude: number, longitude: number) {
             ROUND(ST_Distance(v.location, ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography)) AS distance_meters,
             json_agg(json_build_object('service', p.service, 'priceKobo', p.price_kobo) ORDER BY p.service) AS services
      FROM vendors v JOIN vendor_service_prices p ON p.vendor_id = v.id
-     WHERE v.is_active = TRUE AND v.capacity_status != 'CLOSED'
+     WHERE v.is_active = TRUE
+       AND v.approval_status = 'ACTIVE'
+       AND v.capacity_status != 'CLOSED'
+       AND ST_DWithin(
+         v.location,
+         ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography,
+         v.service_radius_meters
+       )
      GROUP BY v.id
      ORDER BY v.location <-> ST_SetSRID(ST_MakePoint($2, $1), 4326)::geography
      LIMIT 30`,
     [latitude, longitude],
   );
-  const turnaroundHours: Record<OrderItemInput['service'], number> = {
-    WASH_AND_FOLD: 48,
-    EXPRESS_6H: 6,
-    DRY_CLEANING: 72,
-    DUVET_BEDDING: 72,
-    IRONING: 24,
-    IRONING_ONLY: 24,
-  };
-  return result.rows.map((vendor) => ({
-    ...vendor,
-    services: vendor.services.map((service: { service: OrderItemInput['service'] }) => ({
-      ...service,
-      turnaroundHours: turnaroundHours[service.service],
-    })),
-  }));
+  return result.rows;
 }

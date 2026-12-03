@@ -200,14 +200,14 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `ALLOWED_ORIGINS` | API | Comma-separated CORS allowlist. HTTPS Vercel preview subdomains, the deployed Laundry Map frontend, and localhost development are included by default. |
 | `DATABASE_URL` | API | PostgreSQL connection string. Production value must be supplied by the deployment secret store. |
 | `DATABASE_SSL` | API | Must be `true` in production; Supabase PostgreSQL connections use TLS with pooler-compatible certificate handling. |
-| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | API | Optional server-side Supabase project credentials; PostgreSQL persistence currently uses `pg` and `DATABASE_URL`, so never expose the service-role key to the browser. |
+| Supabase service-role key | API | Not required: PostgreSQL persistence uses `pg` and `DATABASE_URL` directly. |
 | `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
 | `NEXT_PUBLIC_API_URL` | Web and API | Required public API URL; HTTPS is mandatory in production and it is embedded at web build time. |
 | `NEXT_PUBLIC_SOCKET_URL` | Web | Optional Socket.IO origin; defaults to `NEXT_PUBLIC_API_URL`. |
 | `PAYSTACK_SECRET_KEY` | API | Environment-store secret for Paystack initialization and HMAC-SHA512 webhook verification. |
 | `PAYSTACK_WEBHOOK_SECRET` | API | Optional separate Paystack webhook secret; falls back to `PAYSTACK_SECRET_KEY`. |
 | `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | Web | Safe Paystack public/test key embedded in the frontend when popup checkout is used. |
-| `COURIER_FEE_KOBO` | API | Integer kobo flat courier leg fee included in each order total. Default: `150000` (₦1,500). |
+| `COURIER_FEE_KOBO` | API | Positive safe integer kobo flat courier leg fee included in each order total. Required in production; development defaults to `150000` (₦1,500). |
 | `COURIER_DIRECT_SPLIT_ENABLED` | API | Set `true` to allow verified courier Paystack subaccounts and direct split routing. |
 | `FLUTTERWAVE_SECRET_KEY` | API | Environment-store secret for Flutterwave checkout initialization. |
 | `FLUTTERWAVE_SECRET_HASH` | API | Environment-store secret used to verify Flutterwave webhook HMAC signatures over the raw body. |
@@ -418,7 +418,7 @@ Required environment variables:
 | `PHONE` | Nigerian international format: `+234` plus 10 digits |
 | `PASSWORD` | 12-72 characters; provide through a secret manager or secure prompt |
 
-For `VENDOR`, also provide `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `LATITUDE`, and `LONGITUDE`. Service prices default to the pilot catalog in naira and can be overridden with `WASH_AND_FOLD_PRICE_NAIRA`, `DRY_CLEANING_PRICE_NAIRA`, and `IRONING_PRICE_NAIRA`. The command hashes passwords and creates the user, vendor, and catalog rows transactionally.
+For `VENDOR`, also provide `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `LATITUDE`, `LONGITUDE`, and explicit `WASH_AND_FOLD_PRICE_NAIRA`, `DRY_CLEANING_PRICE_NAIRA`, and `IRONING_PRICE_NAIRA` values. Vendor pricing has no pilot/default fallback. The command hashes passwords and creates the user, vendor, and catalog rows transactionally.
 
 The seeded `.example` vendor accounts populate the local directory only; they are not operational login accounts. Do not put partner passwords in committed files or shell history.
 
@@ -471,6 +471,7 @@ Implemented production controls:
 
 - Runtime validation requires a 32-character `JWT_SECRET`, valid `WEB_ORIGIN`, and an HTTPS `NEXT_PUBLIC_API_URL` in production. Production database connections require `DATABASE_SSL=true`; Redis requires authenticated `rediss://`.
 - Runtime validation requires separate `OTP_ENCRYPTION_KEY` material (at least 32 UTF-8 bytes); AES-GCM delivery codes no longer depend on `JWT_SECRET`.
+- Runtime validation requires an explicit positive `COURIER_FEE_KOBO` in production; the pricing endpoint and order creation use the same validated value.
 - The production Compose profile rejects missing externally managed database/cache URLs and payment/JWT/OTP-encryption keys; it has no development credential fallback and does not start local database services.
 - `npm run migrate -w @laundry-map/backend` serializes deploys with a PostgreSQL advisory lock, records filenames and SHA-256 checksums in `laundry_map_schema_migrations`, applies each SQL migration transactionally, and rejects edits to already-applied migrations. Existing databases with the original `users` table are baselined at `001_init.sql`; new databases apply it before later migrations.
 - Migration `006_courier_service_zone.sql` adds the corridor service-zone field used by courier registration.
@@ -490,7 +491,7 @@ The Compose `production` profile is an application container deployment template
 - Paystack and Flutterwave checkout initialization and webhook verification are implemented. Provider sandbox settlement and database-backed delivery/retry behavior still require staging verification.
 - Provider refund execution is not implemented. Operations must refund through the provider dashboard or another approved process before using the admin-only confirmation route. Customers can cancel only before pickup; paid cancellation is rejected and creates a reconciliation record for operations.
 - There is no automatic courier dispatch algorithm, geocoding provider, address autocomplete, or configured live turnaround estimate. The isolated operations portal is not linked from public marketplace navigation.
-- The PostGIS image still uses `001_init.sql` and `002_seed.sql` for local empty-volume bootstrap. Production schema evolution uses the tracked SQL migration runner; the runner and migrations need verification against the actual managed database provider.
+- Render's pre-deploy step is the authoritative production schema installer: `npm run migrate -w @laundry-map/backend`. It applies the tracked PostGIS schema and migrations; do not run `002_seed.sql` or the sample-account seed against production. Real vendors and prices must be registered through onboarding/admin workflows.
 - Tests include database-backed migration, PostGIS, transactional order, webhook reconciliation, OTP, refund, Socket.IO authorization, and Redis fan-out cases; their latest execution is pending CI. Provider sandbox, browser end-to-end, and external refund-provider tests are not included.
 
 See [LICENSE](LICENSE) for license terms.

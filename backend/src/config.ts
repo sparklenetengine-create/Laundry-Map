@@ -4,6 +4,10 @@ import { loadBackendEnvironment } from './load-env.js';
 loadBackendEnvironment();
 
 function createEnvironmentSchema(production: boolean) {
+  const courierFee = z.string().regex(/^[1-9]\d*$/).refine(
+    (value) => Number.isSafeInteger(Number(value)),
+    'must be a positive safe integer in kobo',
+  );
   const originList = z.string().min(1).transform((value, context) => {
     const origins = value.split(',').map((origin) => origin.trim());
     for (const origin of origins) {
@@ -52,6 +56,7 @@ function createEnvironmentSchema(production: boolean) {
       const isSecure = parsed.protocol === 'https:' || (!production && parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname));
       return isOrigin && isSecure;
     }, 'must be HTTPS in production and a valid URL in development'),
+    COURIER_FEE_KOBO: production ? courierFee : courierFee.default('150000'),
     JWT_EXPIRES_IN: z.string().default('12h'),
     TRUST_PROXY: (production ? z.string().min(1) : z.string().default('loopback')).transform((value) => /^\d+$/.test(value) ? Number(value) : value),
     SOCKET_IO_TRANSPORTS: z.string().default('websocket,polling').transform((value, context) => {

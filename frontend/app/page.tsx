@@ -38,7 +38,7 @@ const services = [
 ] as const;
 type Persona = 'customer' | 'vendor' | 'courier';
 type PortalUser = { full_name: string; role: string; approvalStatus?: string; verificationStatus?: string };
-type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; capacityStatus?: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number; turnaroundHours: number }[] };
+type Vendor = { id: string; business_name: string; address: string; distance_meters: number; latitude: number; longitude: number; capacityStatus?: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number; turnaroundHours?: number }[] };
 type Order = { id: string; status: string; payment_status?: string; payment_reconciliation_required?: boolean; subtotal_kobo?: number | string; delivery_fee_kobo?: number | string; total_kobo?: number | string; created_at?: string; pickup_address?: string; delivery_address?: string; pickup_latitude?: number; pickup_longitude?: number; delivery_latitude?: number; delivery_longitude?: number; vendor_latitude?: number; vendor_longitude?: number; deliveryOtp?: string | null; history?: { status: string; at: string }[]; vendor_accepted_at?: string | null; vendor_response_deadline?: string; items?: { service: string; quantity: number }[] };
 type Job = Order & { business_name: string; vendor_latitude: number; vendor_longitude: number; pickup_latitude: number; pickup_longitude: number; delivery_latitude: number; delivery_longitude: number; assigned_to_me: boolean };
 type Catalog = { business_name: string; capacityStatus: 'OPEN' | 'BUSY' | 'CLOSED'; services: { service: string; priceKobo: number }[] };
@@ -166,6 +166,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [mapCenter, setMapCenter] = useState(corridorZones[0].point);
   const [activeZone, setActiveZone] = useState('Karu');
   const [vendorLoading, setVendorLoading] = useState(true);
+  const [deliveryPricingLoading, setDeliveryPricingLoading] = useState(true);
   const [orders, setOrders] = useState<Order[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [vendorAlert, setVendorAlert] = useState(false);
@@ -179,7 +180,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   const [balance, setBalance] = useState<Balance | null>(null);
   const [catalogPrices, setCatalogPrices] = useState<Record<string, string>>({});
   const [courierOnline, setCourierOnline] = useState(false);
-  const [deliveryFeeKobo, setDeliveryFeeKobo] = useState(150000);
+  const [deliveryFeeKobo, setDeliveryFeeKobo] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLElement>(null);
   const vendor = vendors.find((item) => item.id === selectedVendor);
@@ -191,10 +192,13 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
   });
 
   useEffect(() => {
-    if (!vendor) return;
-    const offered = new Set(vendor.services.map((item) => item.service));
-    setSelectedServices((current) => current.filter((service) => offered.has(service)));
-  }, [vendor]);
+    if (vendor) {
+      const offered = new Set(vendor.services.map((item) => item.service));
+      setSelectedServices((current) => current.filter((service) => offered.has(service)));
+    } else if (!vendorLoading) {
+      setSelectedServices([]);
+    }
+  }, [vendor, vendorLoading]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -271,8 +275,14 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
     fetchApi('/api/pricing').then(async (response) => {
       if (!response.ok) throw new Error('Unable to load current delivery pricing');
       const pricing = await response.json() as { deliveryFeeKobo: number };
+      if (!Number.isSafeInteger(pricing.deliveryFeeKobo) || pricing.deliveryFeeKobo < 0) {
+        throw new Error('The API returned invalid delivery pricing');
+      }
       setDeliveryFeeKobo(pricing.deliveryFeeKobo);
-    }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Unable to load current delivery pricing.'));
+    }).catch((error: unknown) => {
+      setDeliveryFeeKobo(null);
+      setNotice(error instanceof Error ? error.message : 'Unable to load current delivery pricing.');
+    }).finally(() => setDeliveryPricingLoading(false));
   }, []);
 
   useEffect(() => {
@@ -745,7 +755,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
               return <div key={id} className={`service-row ${selected ? 'selected' : ''}`}>
                 <button type="button" className="service-choice" disabled={price == null} aria-pressed={selected} onClick={() => setSelectedServices((current) => selected ? current.filter((item) => item !== id) : [...current, id])}>
                   <span className="service-icon"><Icon size={20} /></span><span className="service-copy"><strong>{title}</strong><small>{detail}</small></span>
-                  <span className="service-price">{price != null ? `${naira(price)} / item` : vendorLoading ? 'Loading' : 'Not offered'}</span>
+                  <span className="service-price">{price != null ? `${naira(price)} / item` : vendorLoading ? 'Loading' : !vendor ? 'Select a partner' : 'Not offered'}</span>
                   <span className={`check-mark ${selected ? 'checked' : ''}`}>{selected && <Check size={14} />}</span>
                 </button>
                 {selected && <label className="service-quantity">Qty<input aria-label={`${title} quantity`} type="number" min="1" max="100" step="1" value={serviceQuantities[id] ?? 1} onChange={(event) => {
@@ -758,7 +768,7 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
             <div className="section-heading partner-heading"><div><span className="eyebrow">NEAR YOU</span><h2>Local laundry partners</h2></div><span className="section-index">{visibleVendors.length.toString().padStart(2, '0')} IN RANGE</span></div>
             <div className="partner-filters"><label className="visually-hidden" htmlFor="partner-search">Search laundry partners</label><input id="partner-search" type="search" value={vendorSearch} onChange={(event) => setVendorSearch(event.target.value)} placeholder="Search by name or area" /><label className="visually-hidden" htmlFor="partner-service">Filter by service</label><select id="partner-service" value={vendorServiceFilter} onChange={(event) => setVendorServiceFilter(event.target.value)}><option value="">All services</option>{services.map((service) => <option key={service.id} value={service.id}>{service.title}</option>)}</select></div>
             <MapPanel center={mapCenter} vendors={visibleVendors} orders={orders} locations={locations} activeZone={activeZone} loading={vendorLoading} onFocus={focusZone} onLocate={locateMap} onSelect={(id) => { setSelectedVendor(id); document.getElementById('booking-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }} />
-            <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating"><strong>{naira(item.services[0]?.priceKobo ?? 0)}</strong><small>{serviceLabels[item.services[0]?.service] ?? 'Service pricing'} · {item.services[0]?.turnaroundHours ?? '—'}h typical</small></span><span className="partner-distance">{(Number(item.distance_meters) / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendorLoading && <p className="empty-note">Loading live partner directory…</p>}{!vendorLoading && visibleVendors.length === 0 && <p className="empty-note">No active partners are available in this area right now.</p>}</div>
+            <div className="partner-list">{visibleVendors.map((item, index) => <button key={item.id} className={`partner-row ${selectedVendor === item.id ? 'chosen' : ''}`} onClick={() => setSelectedVendor(item.id)}><span className={`partner-number tone-${index % 3}`}>0{index + 1}</span><span className="partner-name"><strong>{item.business_name}</strong><small>{item.address}</small></span><span className="partner-rating"><strong>{item.services[0]?.priceKobo != null ? naira(item.services[0].priceKobo) : 'Pricing unavailable'}</strong><small>{serviceLabels[item.services[0]?.service] ?? 'Service pricing'} · {item.services[0]?.turnaroundHours != null ? `${item.services[0].turnaroundHours}h typical` : 'Turnaround by partner'}</small></span><span className="partner-distance">{(Number(item.distance_meters) / 1000).toFixed(1)} km</span><ArrowUpRight size={16} /></button>)}{vendorLoading && <p className="empty-note">Loading live partner directory…</p>}{!vendorLoading && visibleVendors.length === 0 && <p className="empty-note">No active partners are available in this area right now.</p>}</div>
 
             <div className="section-heading order-heading"><div><span className="eyebrow">IN GOOD HANDS</span><h2>Your orders</h2></div>{socket?.connected && <span className="connection-state"><span className="live-dot" /> LIVE</span>}</div>
             {orders.length ? <div className="order-list">{orders.map((order) => {
@@ -858,9 +868,9 @@ export default function Home({ initialPersona = 'customer' }: { initialPersona?:
               <small>{selectedServices.length ? selectedServices.map((id) => `${serviceQuantities[id] ?? 1} × ${serviceLabels[id]}`).join(' · ') : 'Select a service tier'}</small>
             </div>
             <div className="summary-line"><span>Care subtotal</span><strong>{subtotal ? naira(subtotal) : 'Choose care'}</strong></div>
-            <div className="summary-line"><span>Pickup + delivery · NGN</span><strong>{naira(deliveryFeeKobo)}</strong></div>
-            <div className="summary-line"><span>Estimated total</span><strong>{subtotal ? naira(subtotal + deliveryFeeKobo) : naira(deliveryFeeKobo)}</strong></div>
-            {!user ? <a className="solid-button wide" href="/register">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}
+            <div className="summary-line"><span>Pickup + delivery · NGN</span><strong>{deliveryFeeKobo == null ? deliveryPricingLoading ? 'Loading' : 'Unavailable' : naira(deliveryFeeKobo)}</strong></div>
+            <div className="summary-line"><span>Estimated total</span><strong>{deliveryFeeKobo == null ? deliveryPricingLoading ? 'Loading' : 'Unavailable' : naira(subtotal + deliveryFeeKobo)}</strong></div>
+            {!user ? <a className="solid-button wide" href="/register">Create your account<ArrowUpRight size={16} /></a> : <button className="solid-button wide" onClick={placeOrder} disabled={busy || deliveryFeeKobo == null || !vendor || !vendors.length || !selectedServices.length}>{busy ? 'Preparing checkout…' : 'Continue to payment'}<ArrowUpRight size={16} /></button>}
             <p className="secure-note">Secure Paystack or Flutterwave checkout · NGN · verified webhook confirmation</p>
           </div> : <div className="service-note"><span className="service-note-icon"><Clock3 size={18} /></span><span className="eyebrow">LOCAL, HUMAN, ON TIME</span><p>{persona === 'vendor' ? 'A calm, clear queue for the work that keeps your neighborhood moving.' : 'Good routes start with a clear handoff. Accept a dispatch and keep both legs in view.'}</p><span className="note-rule" /><small>NASARAWA STATE<br />ABUJA PILOT CORRIDOR</small></div>}
 

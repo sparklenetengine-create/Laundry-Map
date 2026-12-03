@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { validateDatabaseEnvironment } from './db-config.js';
+import { serializeError } from './error-serialization.js';
 import { loadBackendEnvironment } from './load-env.js';
 
 loadBackendEnvironment();
@@ -20,5 +21,5 @@ export const pool = new Pool({
 });
 
 pool.on('error', (error) => {
-  console.error('Unexpected PostgreSQL pool error', error);
+  console.error(JSON.stringify({ event: 'postgres_pool_error', err: serializeError(error) }));
 });

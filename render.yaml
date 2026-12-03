@@ -32,6 +32,8 @@ services:
         value: https://laundrymap.ng,https://www.laundrymap.ng
       - key: NEXT_PUBLIC_API_URL
         value: https://api.laundrymap.ng
+      - key: COURIER_FEE_KOBO
+        sync: false
       - key: TRUST_PROXY
         value: "1"
       - key: SOCKET_IO_TRANSPORTS

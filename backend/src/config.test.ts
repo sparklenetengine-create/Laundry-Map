@@ -15,6 +15,7 @@ const validProductionEnvironment: NodeJS.ProcessEnv = {
   OTP_ENCRYPTION_KEY: 'production-otp-encryption-key-material-with-at-least-32-bytes',
   WEB_ORIGIN: 'https://laundry.example.com',
   NEXT_PUBLIC_API_URL: 'https://api.laundry.example.com',
+  COURIER_FEE_KOBO: '150000',
   TRUST_PROXY: '1',
 };
 
@@ -30,6 +31,15 @@ test('requires a separate OTP encryption key with at least 32 bytes', () => {
     ...validProductionEnvironment,
     OTP_ENCRYPTION_KEY: 'too-short',
   }), /OTP_ENCRYPTION_KEY/);
+});
+
+test('requires a configured positive safe courier fee in production', () => {
+  const { COURIER_FEE_KOBO: _fee, ...missingFee } = validProductionEnvironment;
+  assert.throws(() => validateRuntimeEnvironment(missingFee), /COURIER_FEE_KOBO/);
+  assert.throws(() => validateRuntimeEnvironment({
+    ...validProductionEnvironment,
+    COURIER_FEE_KOBO: '0',
+  }), /COURIER_FEE_KOBO/);
 });
 
 test('requires HTTPS origins and a trusted proxy setting in production', () => {
