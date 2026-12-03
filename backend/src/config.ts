@@ -45,8 +45,13 @@ function createEnvironmentSchema(production: boolean) {
   });
 
   return z.object({
-    JWT_SECRET: z.string().min(32),
-    OTP_ENCRYPTION_KEY: z.string().min(32).refine((value) => Buffer.byteLength(value, 'utf8') >= 32),
+    JWT_SECRET: z.string().min(32).refine(
+      (value) => !/(replace|change.?me|example|placeholder)/i.test(value),
+      'must not be a placeholder value',
+    ),
+    OTP_ENCRYPTION_KEY: z.string().min(32)
+      .refine((value) => Buffer.byteLength(value, 'utf8') >= 32)
+      .refine((value) => !/(replace|change.?me|example|placeholder)/i.test(value), 'must not be a placeholder value'),
     CORS_ORIGIN: originList.optional(),
     WEB_ORIGIN: originList.optional(),
     ALLOWED_ORIGINS: allowedOriginList,

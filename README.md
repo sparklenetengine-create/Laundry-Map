@@ -119,7 +119,7 @@ State transitions are checked in application code and performed under `SELECT ..
 | Area | Implementation |
 | --- | --- |
 | Web | Next.js 16 App Router, React 19, TypeScript, Tailwind CSS, Lucide icons |
-| API | Node.js 22, Express 4, TypeScript, Zod |
+| API | Node.js, Express 4, TypeScript, Zod; dev and Docker images pin Node.js 24.23.0 |
 | Real time | Socket.IO with Redis adapter |
 | Persistence | PostgreSQL 16, PostGIS, parameterized SQL, `pg` connection pool |
 | Authentication | bcrypt password hashing and signed JWTs |
@@ -145,31 +145,32 @@ State transitions are checked in application code and performed under `SELECT ..
 
 ### GitHub Codespaces
 
-Open the repository in a Codespace and reopen it in the configured dev container. It starts PostgreSQL/PostGIS, Redis, and the development app service. The app container installs dependencies and runs both workspaces.
+Open the repository in a Codespace using the configured dev container. It starts PostgreSQL/PostGIS and Redis, installs the lockfile-pinned dependencies in `updateContentCommand`, and applies migrations once in `postCreateCommand`. On each start, a short toolchain and service-readiness check runs. Start the app when needed with `npm run dev`; its development JWT and OTP keys are generated randomly for that process and are never written to disk.
 
 For local Docker Compose development:
 
 ```sh
 cp .env.example .env
 docker compose --profile development up --build
+npm run migrate:dev -w @laundry-map/backend
+npm run dev
 ```
 
-Open the forwarded **3000** port for the PWA. The API listens on **4000**. PostgreSQL and authenticated Redis are available on **5432** and **6379** for local tools. Compose waits for both data services' health checks, applies pending migrations, and then starts the application.
+Open the forwarded **3000** port for the PWA. The API listens on **4000**. PostgreSQL and Redis are available on **127.0.0.1:5432** and **127.0.0.1:6379** for host-based local tools; Codespaces does not forward these internal service ports. The development database uses trust authentication only on the private Compose network with host access bound to loopback. Never use this development profile for production.
 
 ### Host-Based Development
 
-Requirements: Node.js 22 (the workspace supports Node.js 20.11 or later) and Docker Compose v2.
+Requirements: Node.js **24.23.0** (see `.nvmrc`), npm **11.21.3**, and Docker Compose v2.
 
 ```sh
 docker compose --profile development up -d postgres redis
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env.local
-docker compose --profile development up -d postgres redis
 npm ci
 npm run dev
 ```
 
-The backend loads `backend/.env`; Next.js loads `frontend/.env.local`. Apply pending schema changes with `npm run migrate:dev -w @laundry-map/backend` after the database is available. To stop the data services, run `docker compose --profile development down`. The named database volume persists across restarts. The development-only PostgreSQL service explicitly enables the sample vendor SQL seed on first initialization; production deployments do not apply it.
+The backend loads `backend/.env`; Next.js loads `frontend/.env.local`. `npm run dev` supplies process-local random JWT and OTP keys; they are not persisted, and existing externally supplied values are validated rather than replaced. A direct backend launch must provide valid `JWT_SECRET` and `OTP_ENCRYPTION_KEY` values. Apply pending schema changes with `npm run migrate:dev -w @laundry-map/backend` after the database is available. To stop the data services, run `docker compose --profile development down`. The named database volume persists across restarts. The development-only PostgreSQL service explicitly enables the sample vendor SQL seed on first initialization; production deployments do not apply it.
 
 To create local test accounts after migrations, set `SEED_PASSWORD` in `backend/.env` (minimum 12 characters) and run `npm run seed -w @laundry-map/backend`. The script is disabled in production and idempotently creates `customer@laundry-map.test`, `vendor@laundry-map.test`, `courier@laundry-map.test`, and `admin@laundry-map.test` using that local password.
 
@@ -181,19 +182,21 @@ To create local test accounts after migrations, set `SEED_PASSWORD` in `backend/
 | --- | --- |
 | `npm run dev` | Run API and web development servers concurrently |
 | `npm run typecheck` | Typecheck both workspaces |
+| `npm run lint` | Run the repository ESLint rules |
 | `npm test` | Run backend, frontend, API, payment verification, and service-worker tests |
-| `NEXT_PUBLIC_API_URL=https://api.example.com npm run build` | Build backend and Next.js frontend with the required public API origin |
+| `NEXT_PUBLIC_API_URL=https://api.example.com npm run build` | Lint, typecheck, and build backend and Next.js frontend |
+| `npm run dev:check` | Verify pinned Node/npm versions and Compose service readiness |
 | `npm run migrate:dev -w @laundry-map/backend` | Apply tracked schema migrations from a development shell |
 | `npm run provision:partner -w @laundry-map/backend` | Create a vendor or courier account |
 
 ## Configuration
 
-Compose reads the root `.env`. For direct host development, use the backend and frontend env examples in their respective workspaces.
+Compose reads the root `.env`. For direct host development, use the backend and frontend env examples in their respective workspaces. `.env*`, local credentials, private keys, logs, caches, and runtime database files are ignored by Git and excluded from Docker build contexts.
 
 | Variable | Used by | Description |
 | --- | --- | --- |
-| `JWT_SECRET` | API, Compose | Environment-store secret for signing JWTs; at least 32 characters. Required in every profile and has no production fallback. |
-| `OTP_ENCRYPTION_KEY` | API, Compose | Independent environment-store key material of at least 32 UTF-8 bytes for AES-GCM delivery-code encryption. Rotating `JWT_SECRET` does not invalidate active delivery codes. |
+| `JWT_SECRET` | API | At least 32 characters; provide through an environment secret store for deployed environments. The local `npm run dev` launcher generates a process-local development value. |
+| `OTP_ENCRYPTION_KEY` | API | Independent key material of at least 32 UTF-8 bytes for AES-GCM delivery-code encryption. Supply it through an environment secret store in deployed environments; the local launcher generates a process-local value. Rotating `JWT_SECRET` does not invalidate active delivery codes. |
 | `JWT_EXPIRES_IN` | API | JWT lifetime; defaults to `12h`. |
 | `WEB_ORIGIN` | API | Comma-separated valid browser origins; HTTPS is mandatory in production. |
 | `CORS_ORIGIN` | API | Additional comma-separated browser origins; HTTPS is mandatory in production. `https://laundry-map-alpha.vercel.app` is explicitly allowed alongside configured origins. |
@@ -201,7 +204,7 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `DATABASE_URL` | API | PostgreSQL connection string; Supabase direct and pooler URLs are supported. Production value must be supplied by the deployment secret store. |
 | `DATABASE_SSL` | API | Must be `true` in production; Supabase PostgreSQL connections use TLS with pooler-compatible certificate handling. |
 | Supabase service-role key | API | Not required: PostgreSQL persistence uses `pg` and `DATABASE_URL` directly. |
-| `REDIS_URL` | API | Development Redis URL may use local credentials; production must use authenticated `rediss://`. |
+| `REDIS_URL` | API | Development Redis is isolated to the local Compose network; production must use authenticated `rediss://`. |
 | `NEXT_PUBLIC_API_URL` | Web and API | Required public API URL; HTTPS is mandatory in production and it is embedded at web build time. |
 | `NEXT_PUBLIC_SOCKET_URL` | Web | Optional Socket.IO origin; defaults to `NEXT_PUBLIC_API_URL`. |
 | `PAYSTACK_SECRET_KEY` | API | Environment-store secret for Paystack initialization and HMAC-SHA512 webhook verification. |
@@ -214,7 +217,19 @@ Compose reads the root `.env`. For direct host development, use the backend and 
 | `TRUST_PROXY` | API | Trusted proxy hop count or address list; production must set this to match the ingress topology. |
 | `SOCKET_IO_TRANSPORTS` | API | Comma-separated `websocket` and/or `polling`; production polling requires sticky sessions at the load balancer. |
 
-Do not commit `.env` files, production keys, credentials, or customer data. Example values are for local development only. The Compose `production` profile rejects missing secrets and has no credential or URL fallback.
+Do not commit `.env` files, production keys, credentials, or customer data. The runtime rejects example/placeholder values for required signing and encryption keys. Set Codespaces Secrets only for optional provider sandbox integrations; use separate production secrets in the deployment platform and never copy production credentials into a Codespace.
+
+### Codespaces Prebuilds and Lifecycle
+
+Configure prebuilds in the repository's **Settings → Codespaces → Prebuilds** (prebuild configuration is a GitHub repository setting, not a workflow file):
+
+1. Create a prebuild for the primary branch (`main`) and any actively used integration branch.
+2. Use the default dev container configuration and enable rebuilds on pushes; add pull-request prebuilds only for branches where faster onboarding justifies their extra build minutes.
+3. Keep the prebuild region aligned with the team and review prebuild minutes/storage usage regularly. `npm ci` runs in the prebuild lifecycle, so dependency installation is cached into the ready-to-use workspace image.
+
+For cost control, set the organization/repository idle timeout to **30 minutes** and delete abandoned Codespaces after **14 days** (or the stricter team policy). Stop a workspace when stepping away, delete unused workspaces rather than merely stopping them, and remove persistent database volumes when their data is no longer needed. Prebuild branches and cadence should match active work; each additional branch and rebuild consumes Actions/storage quota.
+
+Codespaces Secrets are available under **Settings → Secrets and variables → Codespaces** at repository, organization, or user scope. Add only sandbox integration values needed by the Codespace (for example `PAYSTACK_SECRET_KEY` or `FLUTTERWAVE_SECRET_KEY`); do not store deploy credentials there. Runtime JWT/OTP development values are generated per `npm run dev` process and do not require a Codespaces Secret.
 
 ## Personas and Workflows
 
@@ -382,7 +397,7 @@ Run the dedicated multi-role lifecycle/API suite with `npm run test:lifecycle`. 
 
 ## System Test Scores & Quality Metrics
 
-**Verification timestamp:** `2026-11-29` · **Runtime:** Node.js 24.22.3 · **Environment:** Local Codespace with PostgreSQL 18.7, PostGIS 3.6.1, and Redis 8.4.2. All opt-in database-backed suites ran against these live services. The repository's Compose configuration specifies PostgreSQL 16/PostGIS 3.4 and Redis 7, so this run does not replace version-matched staging verification. The project requires Node.js 20.11 or later; the deployment runtime is configured for Node.js 22.
+**Verification timestamp:** `2026-11-29` · **Runtime:** Node.js 24.22.3 · **Environment:** Local Codespace with PostgreSQL 18.7, PostGIS 3.6.1, and Redis 8.4.2. All opt-in database-backed suites ran against these live services. The repository's Compose configuration specifies PostgreSQL 16/PostGIS 3.4 and Redis 7, so this run does not replace version-matched staging verification. The project requires Node.js 22.13 or later; developer containers and Docker images pin Node.js 24.23.0, while deployment uses Node.js 22.
 
 | Area | Result | Verification |
 | --- | --- | --- |

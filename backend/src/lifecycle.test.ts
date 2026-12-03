@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
-import { createServer, type Server as HttpServer } from 'node:http';
-import jwt from 'jsonwebtoken';
+import type { Server as HttpServer } from 'node:http';
 import bcrypt from 'bcryptjs';
 import { Redis } from 'ioredis';
 import { io as createClient, type Socket } from 'socket.io-client';

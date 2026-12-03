@@ -58,8 +58,8 @@ if (useRedisAdapter) {
 
 interface AuthenticatedRequest<
   P = ParamsDictionary,
-  ResBody = any,
-  ReqBody = any,
+  ResBody = unknown,
+  ReqBody = Record<string, unknown>,
   ReqQuery = ParsedQs,
 > extends Request<P, ResBody, ReqBody, ReqQuery> {
   user?: { id: string; role: 'CUSTOMER' | 'VENDOR' | 'COURIER' | 'ADMIN'; registrationPending?: boolean };
@@ -478,8 +478,8 @@ app.post('/api/payments/initialize', authenticate, asyncHandler(async (req: Auth
   const reference = `lm_${parsed.data.orderId.replaceAll('-', '')}_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   let amountKobo: number;
   let customerEmail: string;
-  let vendorSubaccountCode: string | null = null;
-  let vendorNetKobo = 0;
+  let vendorSubaccountCode: string | null;
+  let vendorNetKobo: number;
   const checkout = await pool.connect();
   try {
     await checkout.query('BEGIN');

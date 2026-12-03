@@ -26,6 +26,17 @@ test('requires a JWT secret with at least 32 characters', () => {
   }), /JWT_SECRET/);
 });
 
+test('rejects example secrets that were not replaced', () => {
+  assert.throws(() => validateRuntimeEnvironment({
+    ...validProductionEnvironment,
+    JWT_SECRET: 'replace-this-with-a-random-secret-of-at-least-32-characters',
+  }), /JWT_SECRET/);
+  assert.throws(() => validateRuntimeEnvironment({
+    ...validProductionEnvironment,
+    OTP_ENCRYPTION_KEY: 'replace-with-a-random-key-of-at-least-32-bytes',
+  }), /OTP_ENCRYPTION_KEY/);
+});
+
 test('requires a separate OTP encryption key with at least 32 bytes', () => {
   assert.throws(() => validateRuntimeEnvironment({
     ...validProductionEnvironment,

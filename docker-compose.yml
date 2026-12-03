@@ -1,17 +1,15 @@
 services:
   dev:
     profiles: ["development"]
-    image: node:22-alpine
+    image: node:24.23.0-alpine3.23
     working_dir: /workspaces/Laundry-Map
-    command: sh -c "npm ci && npm run migrate:dev -w @laundry-map/backend && npm run dev"
+    command: ["tail", "-f", "/dev/null"]
     environment:
       NODE_ENV: development
       PORT: 4000
-      DATABASE_URL: ${DATABASE_URL:-postgres://laundry:laundry@postgres:5432/laundry_map}
+      DATABASE_URL: ${DATABASE_URL:-postgres://laundry@postgres:5432/laundry_map}
       DATABASE_SSL: ${DATABASE_SSL:-false}
-      REDIS_URL: ${REDIS_URL:-redis://:laundry-map-local-cache-password@redis:6379}
-      JWT_SECRET: ${JWT_SECRET:-laundry-map-local-development-jwt-secret-over-32-characters}
-      OTP_ENCRYPTION_KEY: ${OTP_ENCRYPTION_KEY:-laundry-map-local-development-otp-key-over-32-bytes}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
@@ -40,10 +38,10 @@ services:
     environment:
       POSTGRES_DB: laundry_map
       POSTGRES_USER: ${POSTGRES_USER:-laundry}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-laundry}
+      POSTGRES_HOST_AUTH_METHOD: trust
       PGOPTIONS: "-c laundry_map.allow_sample_seed=on"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/db/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
@@ -58,15 +56,13 @@ services:
   redis:
     profiles: ["development"]
     image: redis:7-alpine
-    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-laundry-map-local-cache-password}
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20

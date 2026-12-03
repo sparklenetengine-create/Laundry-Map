@@ -72,7 +72,7 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
     return response;
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new Error(`Could not reach the Laundry Map API at ${apiUrl}. Check that the API is healthy, NEXT_PUBLIC_API_URL is correct, and this frontend origin is allowed by the API CORS configuration.`);
+      throw new Error(`Could not reach the Laundry Map API at ${apiUrl}. Check that the API is healthy, NEXT_PUBLIC_API_URL is correct, and this frontend origin is allowed by the API CORS configuration.`, { cause: error });
     }
     throw error;
   }

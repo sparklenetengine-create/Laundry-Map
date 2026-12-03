@@ -5,14 +5,23 @@
   "workspaceFolder": "/workspaces/Laundry-Map",
   "runServices": ["postgres", "redis", "dev"],
   "shutdownAction": "stopCompose",
-  "forwardPorts": [3000, 4000, 5432, 6379],
+  "forwardPorts": [3000, 4000],
   "portsAttributes": {
-    "3000": { "label": "Laundry Map PWA", "onAutoForward": "openBrowser" },
-    "4000": { "label": "Laundry Map API", "onAutoForward": "notify" }
+    "3000": { "label": "Laundry Map PWA", "onAutoForward": "openBrowser", "visibility": "private" },
+    "4000": { "label": "Laundry Map API", "onAutoForward": "notify", "visibility": "private" }
   },
+  "updateContentCommand": "npm ci",
+  "postCreateCommand": "npm run migrate:dev -w @laundry-map/backend",
+  "postStartCommand": "npm run dev:check",
+  "waitFor": "postCreateCommand",
   "customizations": {
     "vscode": {
-      "extensions": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode", "bradlc.vscode-tailwindcss", "ms-azuretools.vscode-docker", "mtxr.sqltools", "mtxr.sqltools-driver-pg"],
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss",
+        "mtxr.sqltools",
+        "mtxr.sqltools-driver-pg"
+      ],
       "settings": { "editor.formatOnSave": true, "typescript.tsdk": "node_modules/typescript/lib" }
     }
   }

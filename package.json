@@ -1,22 +1,36 @@
 {
   "name": "laundry-map",
   "private": true,
+  "packageManager": "npm@11.21.3",
   "workspaces": [
     "backend",
     "frontend"
   ],
   "scripts": {
-    "dev": "concurrently -k -n api,web -c blue,green \"npm run dev -w @laundry-map/backend\" \"npm run dev -w @laundry-map/frontend\"",
-    "build": "npm run build -w @laundry-map/backend && npm run build -w @laundry-map/frontend",
+    "dev": "node scripts/start-dev.mjs",
+    "dev:workspaces": "concurrently -k -n api,web -c blue,green \"npm run dev -w @laundry-map/backend\" \"npm run dev -w @laundry-map/frontend\"",
+    "dev:check": "node scripts/dev-env-check.mjs",
+    "lint": "eslint .",
+    "build": "npm run lint && npm run typecheck && npm run build:workspaces",
+    "build:workspaces": "npm run build -w @laundry-map/backend && npm run build -w @laundry-map/frontend",
     "test": "npm run test -w @laundry-map/backend && npm run test -w @laundry-map/frontend",
     "test:lifecycle": "npm run test:lifecycle -w @laundry-map/backend",
     "test:coverage": "node --experimental-test-coverage --import tsx --test backend/src/*.test.ts frontend/app/page.test.tsx frontend/public/sw.test.ts",
     "typecheck": "npm run typecheck -w @laundry-map/backend && npm run typecheck -w @laundry-map/frontend"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "@eslint/js": "10.0.1",
+    "concurrently": "^9.1.2",
+    "eslint": "10.16.0",
+    "typescript-eslint": "8.74.0"
+  },
+  "overrides": {
+    "ws": "8.23.1"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": ">=22.13.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }
